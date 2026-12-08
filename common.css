@@ -61,6 +61,8 @@ header {
 }
 .toolbar .controls { margin-left: 0; }
 .toolbar .controls.right { margin-left: auto; }
+/* The product name, at the start of every page's toolbar. */
+.toolbar .brand { color: var(--text); font-weight: 700; font-size: 14px; white-space: nowrap; }
 /* Marks a page of simulated data (see markDemo in common.js). */
 .demo { background: var(--warning); color: #191919; font-weight: 700; padding: 2px 9px; border-radius: 4px; white-space: nowrap; }
 .toolbar .sep { width: 1px; align-self: stretch; background: var(--axis); margin: 2px 0; }
@@ -174,7 +176,12 @@ body.scroll { overflow: auto; }
 /* Privacy blur for screenshots. A blurred box clears while you type in it. */
 body.blur-sensitive .sens:not(:focus) { filter: blur(5px); user-select: none; }
 label.colblur { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
-.page { padding: 10px; display: grid; gap: 10px; grid-template-columns: minmax(0, 2fr) minmax(320px, 1fr); align-items: start; }
+.page { padding: 10px; display: grid; gap: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+.page .wide { grid-column: 1 / -1; }
+/* The device list scrolls inside its own box, so the panels below stay within reach. */
+.devicelist { max-height: 58vh; overflow: auto; border-top: 1px solid var(--grid); }
+.devicelist td input[type="text"] { min-width: 170px; }
+@media (max-width: 900px) { .page { grid-template-columns: minmax(0, 1fr); } }
 /* The device table is wider than its panel on most screens: it scrolls
    sideways inside the panel instead of spilling over the one beside it. */
 .page .panel { padding: 12px 14px; overflow-x: auto; }
@@ -185,8 +192,8 @@ label.colblur { display: inline-flex; align-items: center; gap: 5px; cursor: poi
   border-radius: 4px; padding: 3px 7px; font: inherit; width: 100%;
 }
 .page input:focus { outline: 1px solid var(--text-2); }
-.page td.src { color: var(--text-2); max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
-.page td.flagtext { color: var(--warning); white-space: normal; min-width: 220px; }
+.page td.src { color: var(--text-2); max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.page td.flagtext { color: var(--warning); white-space: normal; min-width: 340px; }
 .page tr.flagged td { background: rgba(251, 179, 21, 0.07); }
 .form { display: grid; grid-template-columns: max-content 1fr; gap: 8px 12px; align-items: center; }
 .form .help { grid-column: 2; color: var(--text-2); font-size: 12px; margin-top: -5px; }

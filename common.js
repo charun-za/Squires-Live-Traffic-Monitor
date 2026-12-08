@@ -94,7 +94,8 @@ function markDemo(on) {
     badge.className = "demo";
     badge.textContent = "Demo data";
     badge.title = "Simulated devices and traffic. Nothing on this page comes from a real router.";
-    document.querySelector(".toolbar").prepend(badge);
+    const brand = document.querySelector(".toolbar .brand");      // the badge sits right after the product name
+    if (brand) brand.after(badge); else document.querySelector(".toolbar").prepend(badge);
   } else if (!on && badge) {
     badge.remove();
   }

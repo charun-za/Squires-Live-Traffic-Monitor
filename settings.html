@@ -9,6 +9,7 @@
 <body class="scroll blur-sensitive">
 <!-- The same toolbar strip as the live and history pages. -->
 <div class="toolbar">
+  <span class="brand">Squire's Live Traffic Monitor</span>
   <div class="controls">
     <span class="title" id="issueCount"></span>
     <button id="restoreWarnings" hidden title="Duplicate warnings were cleared from the live view. This shows them there again.">Show warnings in live view again</button>
@@ -24,12 +25,15 @@
     <a class="nav" href="/history">History</a>
   </div>
 </div>
+<!-- The device list runs the full width on top, scrolling inside its own box,
+     with the two smaller panels side by side beneath it. -->
 <div class="page">
-  <div class="panel">
+  <div class="panel wide">
     <h2>Devices and names</h2>
     <p class="hint">Type a name to override what the router and the imported list say; clear the box to go back to them.
       Rows marked as duplicates are listed first. Fix them by renaming here, or on the router, and the mark clears within a minute.</p>
     <p><input type="search" id="find" placeholder="Filter by name, address or hardware address"></p>
+    <div class="devicelist">
     <table>
       <thead><tr>
         <th><label class="colblur" title="Blur this column"><input type="checkbox" data-blur="ip"> IP</label></th>
@@ -43,8 +47,8 @@
       </tr></thead>
       <tbody id="devices"></tbody>
     </table>
+    </div>
   </div>
-  <div style="display:grid;gap:10px">
     <div class="panel">
       <h2><label class="colblur" title="Blur the router address, login user, networks and listen address"><input type="checkbox" data-blur="conn"> Router and monitoring</label></h2>
       <p class="hint">Saved to the database. Router and monitoring changes apply straight away.</p>
@@ -72,7 +76,6 @@
       <h2><label class="colblur" title="Blur the router's name and the file paths"><input type="checkbox" data-blur="about"> About this install</label></h2>
       <dl class="info" id="info"></dl>
     </div>
-  </div>
 </div>
 
 <script src="/common.js"></script>

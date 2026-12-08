@@ -119,7 +119,7 @@ sealed class MainForm : Form
         toolbar.BackColor = header.BackColor = table.BackColor = graph.BackColor = Theme.Surface;
         toolbar.ForeColor = Theme.Text;
         foreach (ToolStripItem item in toolbar.Items)
-            item.ForeColor = item is ToolStripLabel ? Theme.Text2 : Theme.Text;
+            item.ForeColor = Theme.Text;
         foreach (var list in new[] { graphButton, averageButton })
             foreach (ToolStripItem item in list.DropDownItems)
                 item.ForeColor = Theme.Text;
@@ -160,6 +160,11 @@ sealed class MainForm : Form
     /// </summary>
     void BuildToolbar()
     {
+        // The product name leads the toolbar, as it does on the web pages.
+        toolbar.Items.Add(new ToolStripLabel(AppName)
+        {
+            Font = new Font(Font, FontStyle.Bold), ForeColor = Theme.Text, Margin = new Padding(0, 1, 8, 2),
+        });
         graphButton.DropDown.Renderer = toolbar.Renderer;
         foreach (int minutes in GraphMinutes)
         {
