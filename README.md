@@ -5,9 +5,10 @@ using the connection right now, how much each device has used this month, and
 what happened last Tuesday evening.
 
 It is a small Python server that reads the router once a second, a web
-dashboard, and an optional native Windows viewer. No packages to install, no
-agent on the router, and it works on RouterOS 6, where the built-in IP
-accounting is all there is (and on RouterOS 7, where even that is gone).
+dashboard, and an optional native Windows viewer. No packages to install and
+no agent on the router. It was built on RouterOS 6, where the built-in IP
+accounting is all there is, and reads the router in a way that should carry
+over to RouterOS 7, where even that is gone (see [What has been tested](#what-has-been-tested)).
 
 ![Live dashboard](docs/screenshots/01-live-dark.png)
 
@@ -83,9 +84,23 @@ percent of one core and 30 MB of memory.
 
 ## Requirements
 
-- A MikroTik router with the API service enabled (RouterOS 6.43 or later; older versions use the legacy login, which is also supported).
-- Python 3.9 or later on any always-on machine that can reach the router. Standard library only.
+- A MikroTik router with the API service enabled.
+- Python 3 on any always-on machine that can reach the router. Standard library only.
 - For the desktop viewer: Windows and the .NET 8 SDK to build it.
+
+### What has been tested
+
+This is one person's tool, run on one network. So you know what you are getting:
+
+- **Tested:** RouterOS 6.49 on a hAP ac², Python 3.11 on Windows 10, .NET 8.
+- **Not tested, but written to work:** RouterOS 7; RouterOS older than 6.43
+  (which uses a different API login, handled in the code); other Python 3
+  versions; running the server on Linux or macOS.
+- **Accuracy:** run side by side with a monitor based on the router's own IP
+  accounting, the per-device figures matched closely. That was an informal
+  comparison by eye, not a measured one.
+
+If you try it on something in the second list, a note on how it went is welcome.
 
 ## Quick start
 
