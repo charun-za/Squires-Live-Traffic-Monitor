@@ -1,1 +1,180 @@
-# Mikrotik-Live-TrafficMonitor
+# MikroTik Traffic Monitor
+
+Live, per-device internet usage for a MikroTik router, with history: who is
+using the connection right now, how much each device has used this month, and
+what happened last Tuesday evening.
+
+It is a small Python server that reads the router once a second, a web
+dashboard, and an optional native Windows viewer. No packages to install, no
+agent on the router, and it works on RouterOS 6, where the built-in IP
+accounting is all there is (and on RouterOS 7, where even that is gone).
+
+![Live dashboard](docs/screenshots/01-live-dark.png)
+
+*All screenshots are from the built-in demo mode: the devices and traffic are invented.*
+
+## Features
+
+**Live view**
+- Download and upload speed per device, updated every second, with this
+  month's totals alongside.
+- A stacked graph of who is using what, download above the line and upload
+  below, covering anything from the last minute to the last 12 hours.
+- 30 device colours, ranked by usage, so the biggest user is always the first colour.
+- Adjustable smoothing (off to 30 seconds), bytes or bits, sort by total or by current speed.
+- Tick devices off to leave them out of the graph and the totals.
+- Router CPU load, with a pause switch so you can see what the monitoring itself costs.
+
+**History**
+- Per-minute detail for 30 days and hourly figures kept indefinitely, in a single SQLite file.
+- Totals reset automatically on the 1st of each month; past months stay available by name.
+- Pick today, yesterday, the last 7/30/60 days, any month, or custom dates.
+- Six ways to look at a range: pie, bars, stacked area, lines per device,
+  running total, and a per-device ranking.
+- Click a device to see only its history. Periods when the monitor was not
+  running are shaded, never silently drawn as zero.
+
+**Devices**
+- Names come from the router's DHCP lease comments and host names, and can be overridden on the Settings page.
+- Tracks hardware addresses and flags duplicates: one address used by two
+  machines, one machine on two addresses, or one name on two devices.
+
+**Everything else**
+- Dark and light themes, shared between the web pages and the desktop viewer.
+- Privacy blur for names and addresses, for taking screenshots.
+- A demo mode with a simulated router and invented history, for trying it out without a MikroTik.
+
+| | |
+|---|---|
+| ![Light theme](docs/screenshots/02-live-light.png) | ![History: share of traffic](docs/screenshots/03-history-pie.png) |
+| Light theme | History: each device's share |
+| ![History: bars](docs/screenshots/04-history-bars.png) | ![History: running total](docs/screenshots/05-history-running-total.png) |
+| History: a day in 5-minute bars, with a monitoring gap shaded | History: how the total builds up |
+| ![Settings](docs/screenshots/06-settings.png) | ![Desktop viewer](docs/screenshots/07-viewer-dark.png) |
+| Settings: device names and duplicates | The desktop viewer |
+
+## Desktop viewer
+
+A small native Windows window for the live figures, for when a browser tab is
+too much: resizable, optionally always on top, with the same table, graph and
+colours as the dashboard. It only displays; the server does the work, so it can
+watch a server running on another machine.
+
+![Desktop viewer, light theme](docs/screenshots/08-viewer-light.png)
+
+- Drag the divider between table and graph, drag column edges to resize them.
+- Click a device to leave it out; click again to bring it back.
+- Pause the graph to study it while recording carries on.
+
+## How it works
+
+1. **Poll.** Once a second the server asks the router, over its API, for the
+   connection table: every open connection with its byte counters.
+2. **Subtract.** The change in each counter since the last reading is what
+   that connection moved. Those are summed per device; addresses inside your
+   networks are your devices, the other end is the internet.
+3. **Name.** Once a minute it reads the DHCP leases and ARP table for names and hardware addresses.
+4. **Store.** Every 30 seconds usage is written to SQLite, per device per minute and per hour.
+5. **Show.** The same server serves the dashboard and streams the live figures to it.
+
+On a hAP ac² (4-core ARM) with about 200 connections, polling every second
+costs roughly 2–2.5% of the router's CPU. The server itself uses about half a
+percent of one core and 30 MB of memory.
+
+## Requirements
+
+- A MikroTik router with the API service enabled (RouterOS 6.43 or later; older versions use the legacy login, which is also supported).
+- Python 3.9 or later on any always-on machine that can reach the router. Standard library only.
+- For the desktop viewer: Windows and the .NET 8 SDK to build it.
+
+## Quick start
+
+**1. On the router,** allow the API from your LAN and create a read-only user (adjust the subnet and password):
+
+```
+/ip service set api address=192.168.88.0/24 disabled=no
+/user group add name=apiread policy=read,api
+/user add name=monitor group=apiread password=change-me address=192.168.88.0/24
+```
+
+**2. Configure.** Copy `.env.example` to `.env` and fill in the router's address and the login.
+
+**3. Run.**
+
+```
+python server.py
+```
+
+Open <http://127.0.0.1:8765>. To stop it from anywhere: `python server.py --stop`.
+
+It only records while it is running, so for real use start it at boot (a
+Windows scheduled task, a systemd unit, or similar).
+
+## Demo mode
+
+To see everything without a router:
+
+```
+python server.py --demo
+```
+
+then open <http://127.0.0.1:8766>. It simulates 30 devices with busy,
+varied traffic and seeds 45 days of history, including a few planted
+duplicates and monitoring gaps. It uses its own database (`demo.db`) and port,
+so it can run beside the real thing. On Windows, `demo.bat` starts the demo
+server, the demo viewer and the page together.
+
+## Building the desktop viewer
+
+```
+cd desktop
+dotnet build -c Release
+```
+
+The result is `desktop/bin/Release/net8.0-windows/TrafficViewer.exe`. It
+watches `http://127.0.0.1:8765` by default; change that in its Settings
+window, or start it once with `--server http://<address>:8765`.
+
+`dotnet build -c Demo` produces `TrafficViewerDemo.exe`, which always watches the demo server and never saves settings.
+
+## Settings
+
+Settings are stored in the database and edited on the dashboard's Settings
+page. `.env` only supplies the starting values.
+
+| Setting | Meaning | Default |
+|---|---|---|
+| `ROUTER_HOST`, `ROUTER_PORT` | Where the router's API is | port 8728 |
+| `ROUTER_USER`, `ROUTER_PASSWORD` | The login the monitor uses | |
+| `POLL_INTERVAL` | Seconds between readings | 1.0 |
+| `LOCAL_NETS` | Your networks, comma-separated | all private ranges |
+| `INCLUDE_LOCAL_TRAFFIC` | Also count traffic between your own networks | no |
+| `MINUTE_RETENTION_DAYS` | Days of per-minute detail to keep | 30 |
+| `LISTEN_HOST`, `LISTEN_PORT` | Where the dashboard listens | 127.0.0.1:8765 |
+
+The database is `traffic.db` beside the code. To keep it elsewhere, set
+`DB_PATH` in `.env` or the `TRAFFIC_DB` environment variable.
+
+## Limitations
+
+- **IPv4 only.** IPv6 traffic is not counted.
+- **No login.** The dashboard listens on the local machine by default. If you
+  open it to the network, anyone who can reach it can change its settings.
+- **It records only while running.** Traffic during downtime is not recovered; the gap is shown as a gap.
+- **History is per IP address.** A device that changes address appears as two entries (and is flagged).
+- **Devices behind another router** show as that router: one line for everything behind it.
+- **FastTrack** counters are read and added in, but this has only been run on a router that does not use it.
+- The router password is stored in plain text in the database, as it is in `.env`.
+
+## Project layout
+
+| File | Purpose |
+|---|---|
+| `server.py` | The program: polls, stores, serves the pages and the live feed |
+| `traffic.py` | Polling loop and the counter arithmetic; also a plain terminal view |
+| `rosapi.py` | Minimal RouterOS API client |
+| `db.py` | SQLite storage: usage, names, settings, hardware addresses |
+| `demo.py` | Simulated router and seeded history for demo mode |
+| `index.html`, `history.html`, `settings.html` | The three dashboard pages |
+| `common.js`, `common.css` | Shared helpers, colours and styles |
+| `desktop/` | The Windows viewer (C#, WinForms, .NET 8) |
