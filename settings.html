@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Traffic Monitor Settings</title>
+<link rel="stylesheet" href="/common.css">
+</head>
+<body class="scroll blur-sensitive">
+<!-- The same toolbar strip as the live and history pages. -->
+<div class="toolbar">
+  <div class="controls">
+    <span class="title" id="issueCount"></span>
+    <button id="restoreWarnings" hidden title="Duplicate warnings were cleared from the live view. This shows them there again.">Show warnings in live view again</button>
+  </div>
+  <span class="sep"></span>
+  <div class="controls">
+    <span>Blur for screenshots: tick a column heading or a panel title, or</span>
+    <label title="Ticks or clears every blur box on this page. A blurred box clears while you type in it.">
+      <input type="checkbox" id="blurAll"> blur everything</label>
+  </div>
+  <div class="controls right">
+    <a class="nav" href="/">Live</a>
+    <a class="nav" href="/history">History</a>
+  </div>
+</div>
+<div class="page">
+  <div class="panel">
+    <h2>Devices and names</h2>
+    <p class="hint">Type a name to override what the router and the imported list say; clear the box to go back to them.
+      Rows marked as duplicates are listed first. Fix them by renaming here, or on the router, and the mark clears within a minute.</p>
+    <p><input type="search" id="find" placeholder="Filter by name, address or hardware address"></p>
+    <table>
+      <thead><tr>
+        <th><label class="colblur" title="Blur this column"><input type="checkbox" data-blur="ip"> IP</label></th>
+        <th><label class="colblur" title="Blur this column"><input type="checkbox" data-blur="name"> Name in use</label></th>
+        <th><label class="colblur" title="Blur this column"><input type="checkbox" data-blur="manual"> Your name</label></th>
+        <th><label class="colblur" title="Blur this column"><input type="checkbox" data-blur="comment"> Router lease comment</label></th>
+        <th><label class="colblur" title="Blur this column"><input type="checkbox" data-blur="import"> Imported (ips.txt)</label></th>
+        <th><label class="colblur" title="Blur this column"><input type="checkbox" data-blur="host"> Device says</label></th>
+        <th><label class="colblur" title="Blur this column"><input type="checkbox" data-blur="mac"> Hardware address</label></th>
+        <th><label class="colblur" title="Blur this column"><input type="checkbox" data-blur="flags"> Needs attention</label></th>
+      </tr></thead>
+      <tbody id="devices"></tbody>
+    </table>
+  </div>
+  <div style="display:grid;gap:10px">
+    <div class="panel">
+      <h2><label class="colblur" title="Blur the router address, login user, networks and listen address"><input type="checkbox" data-blur="conn"> Router and monitoring</label></h2>
+      <p class="hint">Saved to the database. Router and monitoring changes apply straight away.</p>
+      <form class="form" id="form">
+        <label for="ROUTER_HOST">Router address</label><input type="text" id="ROUTER_HOST">
+        <label for="ROUTER_PORT">API port</label><input type="number" id="ROUTER_PORT" min="1" max="65535">
+        <label for="ROUTER_USER">API user</label><input type="text" id="ROUTER_USER" autocomplete="off">
+        <label for="ROUTER_PASSWORD">API password</label><input type="password" id="ROUTER_PASSWORD" autocomplete="new-password">
+        <div class="help" id="passwordHelp"></div>
+        <label for="POLL_INTERVAL">Poll every (seconds)</label><input type="number" id="POLL_INTERVAL" min="0.5" max="60" step="0.5">
+        <label for="LOCAL_NETS">Your networks</label><input type="text" id="LOCAL_NETS">
+        <div class="help">Comma-separated. Addresses inside these are your devices; everything else counts as the internet.</div>
+        <label for="INCLUDE_LOCAL_TRAFFIC">Count local traffic</label>
+        <span><input type="checkbox" id="INCLUDE_LOCAL_TRAFFIC"> also count traffic between your own networks</span>
+        <label for="MINUTE_RETENTION_DAYS">Keep minute detail (days)</label><input type="number" id="MINUTE_RETENTION_DAYS" min="1" max="3650">
+        <div class="help">Older history is kept per hour, indefinitely. Totals stay exact.</div>
+        <label for="LISTEN_HOST">Dashboard listens on</label><input type="text" id="LISTEN_HOST">
+        <div class="help">127.0.0.1 = this machine only. 0.0.0.0 = anyone on the network (there is no login). Needs a restart.</div>
+        <label for="LISTEN_PORT">Dashboard port</label><input type="number" id="LISTEN_PORT" min="1" max="65535">
+        <div class="help">Needs a restart.</div>
+        <span></span><span><button type="submit">Save</button> <span id="saveNote"></span></span>
+      </form>
+    </div>
+    <div class="panel">
+      <h2><label class="colblur" title="Blur the router's name and the file paths"><input type="checkbox" data-blur="about"> About this install</label></h2>
+      <dl class="info" id="info"></dl>
+    </div>
+  </div>
+</div>
+
+<script src="/common.js"></script>
+<script>
+"use strict";
+const useBits = () => false;      // nothing on this page shows a speed
+const FIELDS = ["ROUTER_HOST", "ROUTER_PORT", "ROUTER_USER", "ROUTER_PASSWORD", "POLL_INTERVAL", "LOCAL_NETS",
+                "INCLUDE_LOCAL_TRAFFIC", "MINUTE_RETENTION_DAYS", "LISTEN_HOST", "LISTEN_PORT"];
+const CONN_FIELDS = ["ROUTER_HOST", "ROUTER_USER", "LOCAL_NETS", "LISTEN_HOST"];   // blurred with the "conn" box
+const DEVICE_COLUMNS = ["ip", "name", "manual", "comment", "import", "host", "mac", "flags"];
+let devices = [];
+let restartKeys = [];
+let info = null;                  // "About this install" facts from the last load
+let blur = {};                    // blur box key -> true when that column or panel is blurred
+const blurBoxes = () => [...document.querySelectorAll("input[data-blur]")];
+const hide = key => blur[key] === true;
+const sens = key => hide(key) ? " sens" : "";
+
+const isBox = el => el.type === "checkbox";
+const fmtDate = t => t ? new Date(t * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "-";
+
+// A duplicate reason is a sentence with private details inside it: a quoted
+// device name, hardware addresses, IP addresses. Each kind follows its own
+// column's blur box, so the sentence stays readable around the blurred parts.
+const PRIVATE_PARTS = /("[^"]*")|\b((?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})\b|\b(\d{1,3}(?:\.\d{1,3}){3})\b/g;
+function flagHtml(text) {
+  let out = "", last = 0;
+  for (const match of text.matchAll(PRIVATE_PARTS)) {
+    const column = match[1] ? "name" : match[2] ? "mac" : "ip";
+    out += esc(text.slice(last, match.index)) +
+           (hide(column) ? `<span class="sens">${esc(match[0])}</span>` : esc(match[0]));
+    last = match.index + match[0].length;
+  }
+  return out + esc(text.slice(last));
+}
+
+// --- devices --------------------------------------------------------------
+function renderDevices() {
+  const needle = $("find").value.trim().toLowerCase();
+  const match = d => !needle || [d.ip, d.name, d.mac, ...Object.values(d.sources)].some(v => v.toLowerCase().includes(needle));
+  const rows = devices.filter(match).sort((a, b) => (b.flags.length > 0) - (a.flags.length > 0));   // stable: flagged first
+  // Hover titles would show blurred text in the clear, so a blurred column has none.
+  const tip = (column, text) => hide(column) ? "" : ` title="${esc(text)}"`;
+  $("devices").innerHTML = rows.map(d => {
+    const src = (column, key) => `<td class="src${sens(column)}"${tip(column, d.sources[key] || "")}>${esc(d.sources[key] || "")}</td>`;
+    // The empty "Your name" box shows the name in use as a hint, so it follows that column's blur too.
+    const hint = hide("name") || hide("manual") ? "" : esc(d.name);
+    return `<tr${d.flags.length ? ' class="flagged"' : ""}><td class="ip${sens("ip")}">${esc(d.ip)}</td>` +
+      `<td class="${sens("name").trim()}">${esc(d.name)}</td>` +
+      `<td><input type="text" class="${sens("manual").trim()}" data-ip="${esc(d.ip)}" value="${esc(d.sources.manual || "")}" placeholder="${hint}" maxlength="60"></td>` +
+      src("comment", "lease-comment") + src("import", "import") + src("host", "lease-host") +
+      `<td class="src${sens("mac")}"${tip("mac", "last seen " + fmtDate(d.last_seen))}>${esc(d.mac)}</td>` +
+      `<td class="flagtext${sens("flags")}">${d.flags.map(flagHtml).join("<br>")}</td></tr>`;
+  }).join("");
+  const flagged = devices.filter(d => d.flags.length).length;
+  $("issueCount").textContent = flagged ? `${flagged} device${flagged === 1 ? "" : "s"} need attention` : `${devices.length} devices, no duplicates`;
+}
+
+async function loadDevices() {
+  devices = await (await fetch("/api/devices")).json();
+  renderDevices();
+}
+
+async function saveName(input) {
+  const ip = input.dataset.ip, name = input.value.trim();
+  const device = devices.find(d => d.ip === ip);
+  if (!device || name === (device.sources.manual || "")) return;       // unchanged
+  const reply = await post("/api/name", JSON.stringify({ ip, name }));
+  if (!reply.ok) { input.style.borderColor = "var(--critical)"; return; }
+  await loadDevices();
+}
+
+// --- settings and info ----------------------------------------------------
+/** One "About" line. `sensitive` lines are blurred when the About box is
+ *  ticked, or when the column box named by `alsoWith` is. */
+function row(term, value, sensitive, alsoWith) {
+  const blurred = sensitive && (hide("about") || (alsoWith && hide(alsoWith)));
+  return `<dt>${esc(term)}</dt><dd${blurred ? ' class="sens"' : ""}>${esc(value)}</dd>`;
+}
+
+/** Show the current blur choices everywhere on the page, and optionally save
+ *  them on the server with the other preferences. */
+function applyBlur(save) {
+  for (const box of blurBoxes()) box.checked = hide(box.dataset.blur);
+  $("blurAll").checked = blurBoxes().every(box => box.checked);
+  // Address fields in the router panel also follow the IP column's box.
+  for (const id of CONN_FIELDS) $(id).classList.toggle("sens", hide("conn") || (id !== "ROUTER_USER" && hide("ip")));
+  $("find").classList.toggle("sens", DEVICE_COLUMNS.some(hide));   // what you search for is as private as the columns
+  if (save) post("/api/prefs", JSON.stringify({ blurSettings: blur }));
+  renderDevices();
+  renderInfo();
+}
+
+async function loadSettings() {
+  const data = await (await fetch("/api/settings")).json();
+  restartKeys = data.restart_keys;
+  for (const key of FIELDS) {
+    const el = $(key), value = data.settings[key];
+    if (isBox(el)) el.checked = value === "yes"; else el.value = value;
+  }
+  $("passwordHelp").textContent = data.password_set ? "A password is saved. Leave blank to keep it." : "No password saved yet.";
+  info = data.info;
+  renderInfo();
+}
+
+function renderInfo() {
+  if (!info) return;
+  const { database: db, router, started, pid, python, folder, polling } = info;
+  $("info").innerHTML =
+    row("Router", [router.name, router["board-name"], router.version && "RouterOS " + router.version].filter(Boolean).join(" · ") || "not connected yet", true, "name") +
+    row("Router uptime", router.uptime || "-") +
+    row("Monitor running since", fmtDate(started)) +
+    row("Traffic polling", polling ? "on" : "paused") +
+    row("Database file", db.path, true) +
+    row("Database size", fmtBytes(db.size)) +
+    row("History starts", fmtDate(db.first_data)) +
+    row("Stored usage rows", `${db.minute_rows.toLocaleString()} per-minute · ${db.hour_rows.toLocaleString()} per-hour`) +
+    row("Known devices", `${db.names} named addresses · ${db.hardware_addresses} hardware addresses`) +
+    row("Program folder", folder, true) +
+    row("Process", `pid ${pid} · Python ${python}`) +
+    row("To move the database", "stop the monitor, move the file, then set DB_PATH=<new path> in .env (or the TRAFFIC_DB environment variable) and start it again") +
+    row("To stop the monitor", "py -3 server.py --stop");
+}
+
+async function saveSettings(ev) {
+  ev.preventDefault();
+  const note = $("saveNote");
+  const body = Object.fromEntries(FIELDS.map(key => [key, isBox($(key)) ? ($(key).checked ? "yes" : "no") : $(key).value]));
+  const reply = await post("/api/settings", JSON.stringify(body));
+  if (!reply.ok) {
+    note.className = "bad";
+    note.textContent = await reply.text();
+    return;
+  }
+  const changed = (await reply.json()).changed;
+  note.className = "";
+  note.textContent = !changed.length ? "Nothing changed."
+    : changed.some(key => restartKeys.includes(key)) ? "Saved. Restart the monitor for the dashboard address or port to change."
+    : "Saved and applied.";
+  loadSettings();
+}
+
+for (const box of blurBoxes())
+  box.addEventListener("change", () => { blur[box.dataset.blur] = box.checked; applyBlur(true); });
+$("blurAll").addEventListener("change", ev => {
+  for (const box of blurBoxes()) blur[box.dataset.blur] = ev.target.checked;
+  applyBlur(true);
+});
+fetch("/api/prefs").then(r => r.json()).then(prefs => {
+  const saved = prefs.blurSettings;
+  for (const box of blurBoxes())      // an earlier version saved one true/false for the whole page
+    blur[box.dataset.blur] = saved === true || Boolean(saved && saved[box.dataset.blur] === true);
+  markDemo(prefs.demo);
+  applyTheme(prefs.theme);            // the theme is a saved choice shared with the live page
+  applyBlur(false);
+  // Warnings cleared from the live view stay listed here; offer to put them back.
+  $("restoreWarnings").hidden = !Object.keys(prefs.dismissedFlags || {}).length;
+});
+$("restoreWarnings").addEventListener("click", async () => {
+  await post("/api/prefs", JSON.stringify({ dismissedFlags: {} }));
+  $("restoreWarnings").hidden = true;
+});
+$("find").addEventListener("input", renderDevices);
+$("devices").addEventListener("change", ev => { if (ev.target.matches("input[data-ip]")) saveName(ev.target); });
+$("form").addEventListener("submit", saveSettings);
+loadDevices();
+loadSettings();
+// Pick up new devices and cleared duplicate marks, but never redraw the table
+// under a name that is being typed.
+setInterval(() => { if (!document.activeElement.matches("input[data-ip]")) loadDevices(); }, 60000);
+</script>
+</body>
+</html>

@@ -1,0 +1,600 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MikroTik Traffic Monitor</title>
+<link rel="stylesheet" href="/common.css">
+</head>
+<body>
+<!-- Laid out like the desktop viewer: a toolbar strip, then the headline figures. -->
+<div class="toolbar">
+  <div class="controls">
+    <label>Graph
+      <select id="window">
+        <optgroup label="Every second">
+          <option value="60">1 min</option><option value="300" selected>5 min</option><option value="600">10 min</option>
+          <option value="1200">20 min</option><option value="1800">30 min</option>
+        </optgroup>
+        <optgroup label="30-second steps"><option value="3600">1 hour</option></optgroup>
+        <optgroup label="1-minute steps">
+          <option value="10800">3 hours</option><option value="21600">6 hours</option><option value="43200">12 hours</option>
+        </optgroup>
+      </select>
+    </label>
+    <label title="Smoothing for the speeds in the table and for per-second graph windows">Average
+      <select id="avg">
+        <option value="1">off</option><option value="2">2 s</option><option value="3">3 s</option>
+        <option value="5" selected>5 s</option><option value="10">10 s</option>
+        <option value="15">15 s</option><option value="30">30 s</option>
+      </select>
+    </label>
+    <button id="pause" title="Stop reading traffic from the router; CPU load is still sampled, so you can see what the monitoring itself costs">Pause polling</button>
+  </div>
+  <span class="sep"></span>
+  <div class="controls">
+    <label>Sort
+      <select id="sort"><option value="total">Data transferred</option><option value="speed">Current speed</option></select>
+    </label>
+    <label>Speed in
+      <select id="units"><option value="bytes">bytes/s</option><option value="bits">bits/s</option></select>
+    </label>
+    <label>Theme
+      <select id="theme"><option value="dark">Dark</option><option value="light">Light</option></select>
+    </label>
+    <label title="List every device the monitor has a name for, even with no traffic this month"><input type="checkbox" id="known"> All known devices</label>
+    <label><input type="checkbox" id="blurNames"> Blur names</label>
+    <label><input type="checkbox" id="blurIps"> Blur IPs</label>
+  </div>
+  <div class="controls right">
+    <span id="issuesBox" hidden>
+      <a class="issues" id="issues" href="/settings"></a>
+      <button id="dismissIssues" title="Hide these duplicate warnings on this page. They stay listed in Settings, and a new or changed warning will show here again.">Clear</button>
+    </span>
+    <a class="nav" href="/history">History</a>
+    <a class="nav" href="/settings">Settings</a>
+  </div>
+</div>
+<div class="figures" title="Totals are for every device not ignored, since 00:00 on the 1st. They reset automatically each month; past months are kept in History.">
+  <div class="block down">
+    <div class="label"><span class="arrow">▼</span> DOWNLOAD</div>
+    <div class="speed"><span class="num" id="rxNum">-</span><span class="unit" id="rxUnit"></span></div>
+    <div class="tot"><b id="rxTotal">-</b><span class="note" id="rxNote"></span></div>
+  </div>
+  <div class="block up">
+    <div class="label"><span class="arrow">▲</span> UPLOAD</div>
+    <div class="speed"><span class="num" id="txNum">-</span><span class="unit" id="txUnit"></span></div>
+    <div class="tot"><b id="txTotal">-</b><span class="note" id="txNote"></span></div>
+  </div>
+  <div class="block">
+    <div class="label">COMBINED</div>
+    <div class="speed"><span class="num" id="allNum">-</span><span class="unit" id="allUnit"></span></div>
+    <div class="tot"><b id="allTotal">-</b><span class="note" id="allNote"></span></div>
+  </div>
+  <div class="block">
+    <div class="label">ROUTER CPU</div>
+    <div class="speed"><span class="num" id="cpuNow">-</span><span class="unit">%</span></div>
+    <div class="tot"><span class="note" id="cpuCore"></span></div>
+  </div>
+  <span id="status" class="bad"><span class="dot"></span><span id="statusText">connecting</span></span>
+</div>
+<main>
+  <div class="panel" id="tablewrap">
+    <table>
+      <thead><tr>
+        <th class="tick"><input type="checkbox" id="showAll" checked title="Tick to show every device; untick to hide them all, then tick the ones you want"></th>
+        <th></th><th>Host</th><th>IP</th>
+        <th class="num">Down speed</th><th class="num">Up speed</th>
+        <th class="num">Download total</th><th class="num">Upload total</th><th class="num">Total</th>
+      </tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <div id="empty">Waiting for traffic data…</div>
+  </div>
+  <div id="charts">
+    <div class="panel chart">
+      <h2>Traffic <span id="trafficNow"></span></h2>
+      <div class="plot"><canvas id="cTraffic"></canvas></div>
+    </div>
+    <div class="panel chart">
+      <h2>Router CPU load <span id="cpuHint"></span></h2>
+      <div class="plot"><canvas id="cCpu"></canvas></div>
+    </div>
+  </div>
+</main>
+<div id="tip"></div>
+
+<script src="/common.js"></script>
+<script>
+"use strict";
+const MAX_TICKS = 1800;         // per-second history kept in the page
+const PER_SECOND_MAX_S = 1800;  // longer graph windows use coarse points from the server
+const PREF_IDS = ["sort", "units", "window", "avg", "theme", "known", "blurNames", "blurIps"];   // saved on the server
+// Until the saved choices arrive, show the theme this browser used last (see applyTheme).
+$("theme").value = document.documentElement.dataset.theme;
+
+const state = { ticks: [], totals: {}, names: {}, namesV: -1, period: null,
+                coarse: null,       // {span, points, at} for windows longer than PER_SECOND_MAX_S
+                coarseBusy: false, slots: new Map(), onGraph: new Set(), hover: null, paused: false,
+                flags: {},            // ip -> reasons the device looks like a duplicate
+                ignored: new Set(),   // devices unticked in the table: left out of the graph and header figures
+                dismissed: {} };      // ip -> the duplicate warning that was cleared from this page
+/** A duplicate warning as one string, to tell whether it is the one that was cleared. */
+const flagKey = ip => (state.flags[ip] || []).join(" | ");
+/** The duplicate reasons to show for a device here: none once cleared, until they change. */
+const liveFlags = ip => state.flags[ip] && state.dismissed[ip] !== flagKey(ip) ? state.flags[ip] : null;
+/** A point's per-device rates without the ignored devices. */
+function ratesOf(point) {
+  if (!state.ignored.size) return point.rates;
+  const out = {};
+  for (const ip in point.rates) if (!state.ignored.has(ip)) out[ip] = point.rates[ip];
+  return out;
+}
+
+const useBits = () => $("units").value === "bits";
+const windowS = () => Number($("window").value);
+const isCoarse = () => windowS() > PER_SECOND_MAX_S;
+const coarseStep = () => windowS() <= 3600 ? 30 : 60;
+/** Seconds of smoothing chosen in the "Average over" control; 1 means off. */
+const avgN = () => Number($("avg").value) || 1;
+const nameOf = ip => state.names[ip] || "";
+const deviceHtml = ip => deviceLabel(ip, nameOf(ip));
+/** A point with nothing recorded: polling was paused, or the monitor was not running. */
+const isGap = point => Boolean(point.paused || point.gap);
+
+// --- data -----------------------------------------------------------------
+function addTick(tick) {
+  state.ticks.push(tick);
+  if (state.ticks.length > MAX_TICKS) state.ticks.shift();
+}
+
+/** Per-device speed: the mean of the last avgN() ticks (just the latest when off). */
+function currentSpeeds() {
+  // Only real, recent readings: not gaps, and not the minute averages loaded after a restart.
+  const recent = state.ticks.slice(-avgN()).filter(t => !isGap(t) && !t.coarse), out = {};
+  for (const tick of recent)
+    for (const ip in tick.rates) {
+      const o = out[ip] || (out[ip] = [0, 0]);
+      o[RX] += tick.rates[ip][RX] / recent.length;
+      o[TX] += tick.rates[ip][TX] / recent.length;
+    }
+  return out;
+}
+
+/** Fetch coarse points when a long window is selected and they are missing or stale. */
+function refreshCoarse() {
+  if (!isCoarse() || state.coarseBusy) return;
+  const span = windowS(), have = state.coarse;
+  if (have && have.span === span && Date.now() - have.at < coarseStep() * 1000) return;
+  state.coarseBusy = true;
+  fetch(`/api/series?span=${span}`).then(r => r.json()).then(data => {
+    state.coarse = { span: data.span, points: data.points, at: Date.now() };
+  }).catch(() => {
+    state.coarse = { span, points: [], at: Date.now() };    // wait a full step before retrying
+  }).finally(() => { state.coarseBusy = false; render(); });
+}
+
+/** The points the graphs draw: per-second ticks, or coarse points for long windows. */
+function visiblePoints() {
+  if (isCoarse()) return state.coarse && state.coarse.span === windowS() ? state.coarse.points : [];
+  if (!state.ticks.length) return [];
+  const from = state.ticks[state.ticks.length - 1].t - windowS();
+  return state.ticks.filter(t => t.t >= from);
+}
+
+/** The readings just before the visible window that the smoothing of its
+ *  first points needs. Without them the leftmost points would be averaged
+ *  over fewer seconds than the rest, and a burst would appear to grow as it
+ *  scrolled off the left edge. */
+function leadIn(points) {
+  if (isCoarse() || !points.length) return [];
+  const first = state.ticks.indexOf(points[0]);
+  return state.ticks.slice(Math.max(0, first - (avgN() - 1)), first);
+}
+
+/** Sort order for devices by data transferred this month, biggest first. */
+function byMonthTotal(a, b) {
+  const ta = state.totals[a] || [0, 0], tb = state.totals[b] || [0, 0];
+  return (tb[RX] + tb[TX]) - (ta[RX] + ta[TX]) || a.localeCompare(b, undefined, { numeric: true });
+}
+
+/** Colours follow the ranking by data transferred this month, as in Attix5:
+ *  the biggest user takes the first colour, the next the second, and so on
+ *  for the first 30. The graph stacks in the same order, biggest at the
+ *  bottom. Ranking by the month's total rather than current speed keeps the
+ *  colours from reshuffling every second. Ignored devices take no colour. */
+function assignSlots(points) {
+  state.onGraph = new Set();                        // every device with traffic in the window
+  for (const point of points) for (const ip in ratesOf(point)) state.onGraph.add(ip);
+  const ranked = Object.keys(state.totals).filter(ip => !state.ignored.has(ip)).sort(byMonthTotal);
+  state.slots = new Map(ranked.slice(0, SLOTS.length).map((ip, i) => [ip, i]));
+}
+
+/** Series for one direction: one per coloured device (slot order) plus Other.
+ *  Per-second points are smoothed over avgN(); coarse points already are averages. */
+function buildSeries(visible, dir) {
+  const smooth = isCoarse() ? 1 : avgN();
+  const lead = leadIn(visible);           // earlier readings, used for smoothing but not drawn
+  const points = lead.concat(visible);
+  const owners = [...state.slots.entries()].sort((a, b) => a[1] - b[1]);
+  const series = owners.map(([ip, slot]) => ({ ip, color: SLOTS[slot], v: [] }));
+  const other = { ip: null, color: INK.other, v: [] };
+  const rates = points.map(ratesOf);      // ignored devices are left out of the graph
+  points.forEach((point, i) => {
+    // A point marked coarse is a one-minute average loaded after a restart: it
+    // stands on its own, and is never mixed into the smoothing of live seconds.
+    const lo = point.coarse ? i : Math.max(0, i - smooth + 1);
+    const counts = j => !isGap(points[j]) && (j === i || !points[j].coarse);
+    let span = 0;                         // gaps are skipped, not counted as zero
+    for (let j = lo; j <= i; j++) if (counts(j)) span++;
+    const sum = {};
+    let all = 0;
+    for (let j = lo; j <= i; j++) {
+      if (!counts(j)) continue;
+      for (const ip in rates[j]) {
+        const v = rates[j][ip][dir] / span;
+        all += v;
+        if (state.slots.has(ip)) sum[ip] = (sum[ip] || 0) + v;
+      }
+    }
+    let named = 0;
+    for (const s of series) { const v = sum[s.ip] || 0; s.v.push(v); named += v; }
+    other.v.push(Math.max(0, all - named));
+  });
+  series.push(other);
+  for (const s of series) s.v = s.v.slice(lead.length);     // back to one value per visible point
+  return series;
+}
+
+// --- table and header -----------------------------------------------------
+function renderTable(speeds) {
+  const bySpeed = $("sort").value === "speed", blurNames = $("blurNames").checked;
+  const ips = new Set(Object.keys(state.totals));
+  if ($("known").checked) for (const ip in state.names) ips.add(ip);
+  const rows = [...ips].map(ip => {
+    const total = state.totals[ip] || [0, 0];
+    return { ip, rx: (speeds[ip] || [0, 0])[RX], tx: (speeds[ip] || [0, 0])[TX], rxT: total[RX], txT: total[TX] };
+  });
+  const byTotal = (a, b) => byMonthTotal(a.ip, b.ip);
+  rows.sort(bySpeed ? (a, b) => (b.rx + b.tx) - (a.rx + a.tx) || byTotal(a, b) : byTotal);
+  $("rows").innerHTML = rows.map(r => {
+    const slot = state.slots.get(r.ip), all = r.rxT + r.txT;
+    const hidden = state.ignored.has(r.ip);
+    const sw = hidden ? '<span class="sw hollow"></span>'       // ignored: no colour of its own
+             : slot !== undefined ? `<span class="sw" style="background:${SLOTS[slot]}"></span>`
+             : state.onGraph.has(r.ip) ? OTHER_SWATCH : "";      // on the graph, inside the grey "Other" band
+    const title = blurNames ? "" : ` title="${esc(nameOf(r.ip))}"`;
+    const flags = liveFlags(r.ip);
+    const warn = flags ? `<span class="warn" title="${esc("Possible duplicate. " + flags.join(". ") + ". Fix it in Settings.")}">⚠ duplicate</span>` : "";
+    const classes = [all ? "" : "idle", hidden ? "ignored" : ""].filter(Boolean).join(" ");
+    return `<tr data-ip="${esc(r.ip)}"${classes ? ` class="${classes}"` : ""}>` +
+      `<td class="tick"><input type="checkbox"${hidden ? "" : " checked"} title="Untick to leave this device out of the graph and the header figures"></td>` +
+      `<td>${sw}</td><td class="hostcell"${title}><span class="host">${esc(nameOf(r.ip))}</span>${warn}</td>` +
+      `<td class="ip">${esc(r.ip)}</td>` +
+      `<td class="num">${r.rx >= 1 ? fmtRate(r.rx) : ""}</td><td class="num">${r.tx >= 1 ? fmtRate(r.tx) : ""}</td>` +
+      `<td class="num">${all ? fmtBytes(r.rxT) : ""}</td><td class="num">${all ? fmtBytes(r.txT) : ""}</td>` +
+      `<td class="num">${all ? fmtBytes(all) : ""}</td></tr>`;
+  }).join("");
+  $("empty").style.display = rows.length ? "none" : "";
+}
+
+function renderHeader(speeds) {
+  let rx = 0, tx = 0, rxT = 0, txT = 0;
+  const counted = ip => !state.ignored.has(ip);
+  for (const ip in speeds) if (counted(ip)) { rx += speeds[ip][RX]; tx += speeds[ip][TX]; }
+  for (const ip in state.totals) if (counted(ip)) { rxT += state.totals[ip][RX]; txT += state.totals[ip][TX]; }
+  $("showAll").checked = !state.ignored.size;
+  const flagged = Object.keys(state.flags).filter(liveFlags).length;
+  $("issuesBox").hidden = !flagged;
+  $("issues").textContent = `⚠ ${flagged} possible duplicate${flagged === 1 ? "" : "s"}`;
+  // One block per figure: the speed as a large number with its unit beside
+  // it, and the month's total underneath, e.g. "26.1 GB in Dec 2026".
+  const month = state.period ? " in " + state.period.label : " this month";
+  const block = (prefix, speed, total) => {
+    const [number, unit] = fmtRate(speed).split(" ");
+    $(prefix + "Num").textContent = number; $(prefix + "Unit").textContent = unit;
+    $(prefix + "Total").textContent = fmtBytes(total); $(prefix + "Note").textContent = month;
+  };
+  block("rx", rx, rxT); block("tx", tx, txT); block("all", rx + tx, rxT + txT);
+  const detail = isCoarse() ? `   ·   ${coarseStep() === 30 ? "30 s" : "1 min"} averages` : "";
+  const left = state.ignored.size ? `   ·   ${state.ignored.size} device${state.ignored.size === 1 ? "" : "s"} left out` : "";
+  $("trafficNow").textContent = `▼ download ${fmtRate(rx)}   ·   ▲ upload ${fmtRate(tx)}${detail}${left}`;
+  const last = state.ticks[state.ticks.length - 1];
+  const cpu = last && last.cpu;
+  $("cpuNow").textContent = cpu ? cpu[0] : "-";
+  $("cpuCore").textContent = cpu ? `busiest core ${cpu[1]}%` : "";
+  $("cpuHint").textContent = state.paused ? "polling paused · shaded" : "average of all cores";
+}
+
+// --- charts ---------------------------------------------------------------
+/** Horizontal scale for the chosen graph window, ending at the newest point. */
+function timeScale(points, pw) {
+  const span = windowS(), n = points.length;
+  const tEnd = n ? points[n - 1].t : Date.now() / 1000, tStart = tEnd - span;
+  return { span, tStart, tEnd, X: t => PAD.l + (t - tStart) / span * pw };
+}
+
+/** Time labels along the bottom, plus a dashed marker wherever the window
+ *  crosses local midnight (labelled with the new day, or the new month when
+ *  the monthly totals have just reset). Call after the data is drawn so the
+ *  markers sit on top of it. */
+function drawTimeAxis(g, { span, tStart, tEnd, X }, ph) {
+  g.fillStyle = INK.text2; g.textBaseline = "top";
+  for (let i = 0; i <= 4; i++) {
+    const t = tStart + span * i / 4;
+    g.textAlign = i === 0 ? "left" : i === 4 ? "right" : "center";
+    g.fillText(fmtTime(t), X(t), PAD.t + ph + 5);
+  }
+  const midnight = new Date(tStart * 1000);
+  midnight.setHours(24, 0, 0, 0);
+  for (; midnight.getTime() / 1000 <= tEnd; midnight.setDate(midnight.getDate() + 1)) {
+    const x = Math.round(X(midnight.getTime() / 1000)) + 0.5;
+    g.save();
+    g.setLineDash([4, 4]); g.strokeStyle = INK.text2; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(x, PAD.t); g.lineTo(x, PAD.t + ph); g.stroke();
+    g.restore();
+    const label = midnight.getDate() === 1
+      ? midnight.toLocaleDateString([], { month: "short", year: "numeric" }) + " · totals reset"
+      : midnight.toLocaleDateString([], { day: "numeric", month: "short" });
+    g.fillStyle = INK.text; g.textAlign = "left"; g.textBaseline = "top";
+    g.fillText(label, x + 5, PAD.t + 2);
+  }
+}
+
+/** Shade the intervals in which nothing was recorded. */
+function shadeGaps(g, points, X, ph) {
+  g.fillStyle = INK.gap;
+  points.forEach((point, i) => {
+    if (!isGap(point)) return;
+    const x0 = X(i ? points[i - 1].t : point.t - 1), x1 = X(point.t);
+    g.fillRect(x0, PAD.t, x1 - x0, ph);
+  });
+}
+
+function crosshair(g, points, X, ph) {
+  if (!state.hover || !points[state.hover.index]) return;
+  const x = Math.round(X(points[state.hover.index].t)) + 0.5;
+  g.strokeStyle = INK.text2; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(x, PAD.t); g.lineTo(x, PAD.t + ph); g.stroke();
+}
+
+/** One stacked area; sign +1 grows up from the zero line, -1 grows down. */
+function drawStack(g, points, series, X, Y, sign) {
+  const n = points.length, base = new Array(n).fill(0);
+  const runs = [];                                    // [first, last] spans of recorded points
+  for (let i = 0; i < n; i++) {
+    if (isGap(points[i])) continue;
+    const run = runs[runs.length - 1];
+    if (run && run[1] === i - 1) run[1] = i; else runs.push([i, i]);
+  }
+  for (const s of series) {
+    if (!s.v.some(v => v > 0)) continue;
+    const top = base.map((b, i) => b + s.v[i]);
+    for (const [a, b] of runs) {
+      if (a === b) continue;                          // a lone point has no width to fill
+      g.beginPath();
+      g.moveTo(X(points[a].t), Y(sign * top[a]));
+      for (let i = a + 1; i <= b; i++) g.lineTo(X(points[i].t), Y(sign * top[i]));
+      for (let i = b; i >= a; i--) g.lineTo(X(points[i].t), Y(sign * base[i]));
+      g.closePath();
+      g.fillStyle = s.color; g.fill();
+      g.beginPath();                                  // surface-coloured seam between bands
+      g.moveTo(X(points[a].t), Y(sign * top[a]));
+      for (let i = a + 1; i <= b; i++) g.lineTo(X(points[i].t), Y(sign * top[i]));
+      g.strokeStyle = INK.surface; g.lineWidth = 1.5; g.lineJoin = "round"; g.stroke();
+    }
+    for (let i = 0; i < n; i++) base[i] = top[i];
+  }
+}
+
+const peakOf = series => {
+  const n = series[0].v.length;
+  let peak = 0;
+  for (let i = 0; i < n; i++) peak = Math.max(peak, series.reduce((a, s) => a + s.v[i], 0));
+  return peak;
+};
+
+const traffic = { canvas: $("cTraffic"), geom: null };
+const cpuChart = { canvas: $("cCpu"), geom: null };
+
+/** Download above the zero line, upload mirrored below, on one shared scale. */
+function drawTraffic(points) {
+  traffic.geom = null;
+  const p = prepare(traffic.canvas);
+  if (!p) return;
+  const { g, pw, ph } = p;
+  const down = buildSeries(points, RX), up = buildSeries(points, TX);
+  const k = useBits() ? 8 : 1;                      // the axis works in displayed units
+  const yOf = mirroredAxis(g, pw, ph, peakOf(down) * k, peakOf(up) * k, unitBase(), m => fmtRate(m / k));
+  const Y = v => yOf(v * k);                        // v in bytes/s, upload negative
+  const time = timeScale(points, pw), X = time.X;
+  shadeGaps(g, points, X, ph);
+  if (points.length >= 2) {
+    g.save();                             // keep the areas inside the plot, clear of the axis labels
+    g.beginPath(); g.rect(PAD.l, PAD.t, pw, ph); g.clip();
+    drawStack(g, points, down, X, Y, 1);
+    drawStack(g, points, up, X, Y, -1);
+    g.restore();
+    hLine(g, Y(0), pw, INK.axis);
+  }
+  drawTimeAxis(g, time, ph);
+  traffic.geom = { X, points, down, up };
+  crosshair(g, points, X, ph);
+}
+
+function drawCpu(points) {
+  cpuChart.geom = null;
+  const p = prepare(cpuChart.canvas);
+  if (!p) return;
+  const { g, pw, ph } = p;
+  const Y = v => PAD.t + ph * (100 - v) / 100;
+  g.textBaseline = "middle"; g.textAlign = "right";
+  for (const v of [0, 50, 100]) {
+    hLine(g, Y(v), pw, v === 0 ? INK.axis : INK.grid);
+    g.fillStyle = INK.text2;
+    g.fillText(v + "%", PAD.l - 6, Y(v));
+  }
+  const time = timeScale(points, pw), X = time.X;
+  shadeGaps(g, points, X, ph);
+  const known = points.filter(point => point.cpu);
+  if (known.length >= 2) {
+    g.beginPath();
+    known.forEach((point, i) => i ? g.lineTo(X(point.t), Y(point.cpu[0])) : g.moveTo(X(point.t), Y(point.cpu[0])));
+    g.strokeStyle = INK.text; g.lineWidth = 2; g.lineJoin = "round"; g.stroke();
+  }
+  drawTimeAxis(g, time, ph);
+  cpuChart.geom = { X, points };
+  crosshair(g, points, X, ph);
+}
+
+// --- hover ----------------------------------------------------------------
+function tipRows(series, index) {
+  const rows = series.map(s => ({ s, v: s.v[index] })).filter(r => r.v >= 1).sort((a, b) => b.v - a.v);
+  const total = rows.reduce((a, r) => a + r.v, 0);
+  const html = rows.map(r => `<div class="r"><span class="sw" style="background:${r.s.color}"></span>` +
+                             `${r.s.ip ? deviceHtml(r.s.ip) : "Other"}<b>${fmtRate(r.v)}</b></div>`).join("");
+  return { total, html };
+}
+
+function showTip(chart, ev) {
+  const geom = chart.geom;
+  if (!geom || !geom.points.length) { hideTip(); return; }
+  const x = ev.clientX - chart.canvas.getBoundingClientRect().left;
+  let best = 0, bestD = Infinity;
+  geom.points.forEach((point, i) => { const d = Math.abs(geom.X(point.t) - x); if (d < bestD) { bestD = d; best = i; } });
+  state.hover = { index: best };
+  const point = geom.points[best];
+  const note = point.paused ? " · polling paused" : point.gap ? " · nothing recorded"
+             : point.coarse ? " · 1-minute average from before the restart" : "";
+  let html = `<div class="t">${fmtTime(point.t)}${note}</div>`;
+  if (chart === traffic) {
+    const d = tipRows(geom.down, best), u = tipRows(geom.up, best);
+    html += `<div class="t">▼ download ${fmtRate(d.total)}</div>${d.html}` +
+            `<div class="t">▲ upload ${fmtRate(u.total)}</div>${u.html}`;
+  } else {
+    html += point.cpu ? `<div class="r">Router CPU<b>${point.cpu[0]}%</b></div>` +
+                        `<div class="r">Busiest core<b>${point.cpu[1]}%</b></div>`
+                      : `<div class="r">No CPU reading</div>`;
+  }
+  placeTip($("tip"), ev, html);
+  drawCharts();
+}
+function hideTip() { $("tip").style.display = "none"; state.hover = null; drawCharts(); }
+
+let shown = [];
+function drawCharts() { drawTraffic(shown); drawCpu(shown); }
+
+function render() {
+  // The theme is one of the saved choices; switching it changes the colours
+  // the charts and swatches draw with, so it comes before everything else.
+  if (!THEME_IN_URL && document.documentElement.dataset.theme !== $("theme").value) applyTheme($("theme").value);
+  setBlur($("blurNames").checked, $("blurIps").checked);
+  refreshCoarse();
+  shown = visiblePoints();
+  assignSlots(shown);
+  const speeds = currentSpeeds();
+  renderHeader(speeds);
+  renderTable(speeds);
+  drawCharts();
+}
+
+// --- wiring ---------------------------------------------------------------
+function setStatus(kind, text) { $("status").className = kind; $("statusText").textContent = text; }
+
+function setPaused(paused) {
+  state.paused = paused;
+  $("pause").textContent = paused ? "Resume polling" : "Pause polling";
+}
+
+/** Control choices are stored on the server, so they survive a reload and
+ *  follow you to another browser. Unknown or stale values are ignored. */
+const isBox = el => el.type === "checkbox";
+function applyPrefs(prefs) {
+  for (const id of PREF_IDS) {
+    const el = $(id), value = prefs[id];
+    if (isBox(el)) { if (typeof value === "boolean") el.checked = value; }
+    else if ([...el.options].some(o => o.value === String(value))) el.value = String(value);
+  }
+  state.ignored = new Set(Array.isArray(prefs.ignored) ? prefs.ignored.map(String) : []);
+  const cleared = prefs.dismissedFlags;
+  state.dismissed = cleared && typeof cleared === "object" && !Array.isArray(cleared) ? cleared : {};
+}
+function savePrefs() {
+  const prefs = Object.fromEntries(PREF_IDS.map(id => [id, isBox($(id)) ? $(id).checked : $(id).value]));
+  prefs.ignored = [...state.ignored];
+  post("/api/prefs", JSON.stringify(prefs));
+}
+
+/** Tick or untick one device, or all of them with the box in the table heading. */
+function setIgnored(ips, ignore) {
+  for (const ip of ips) ignore ? state.ignored.add(ip) : state.ignored.delete(ip);
+  savePrefs();
+  render();
+}
+
+/** Names and duplicate flags travel only when they change; ticks carry just a
+ *  version number. */
+async function refreshNames() {
+  const data = await (await fetch("/api/names")).json();
+  state.names = data.names; state.flags = data.flags || {}; state.namesV = data.names_v;
+  render();
+}
+
+function connect() {
+  const es = new EventSource("/events");
+  es.onmessage = ev => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === "status") { setStatus("bad", msg.error); return; }
+    state.totals = msg.totals;
+    state.period = msg.period;            // totals restart from zero when the month changes
+    if (msg.type === "init") {
+      state.names = msg.names; state.flags = msg.flags || {}; state.namesV = msg.names_v;
+      applyPrefs(msg.prefs || {});
+      markDemo(msg.demo);
+      state.ticks = []; state.coarse = null; state.slots.clear();
+      (msg.history || []).forEach(addTick);
+      setPaused(msg.paused); setStatus("", "connected");
+    } else {
+      if (msg.names_v !== state.namesV) refreshNames();
+      addTick(msg.tick);
+      setPaused(Boolean(msg.tick.paused));
+      if (msg.tick.paused) setStatus("paused", "traffic polling paused · CPU only");
+      else setStatus("", `${msg.conns} connections · poll ${msg.poll_ms} ms`);
+    }
+    render();
+  };
+  es.onerror = () => setStatus("bad", "monitor not reachable, retrying");
+}
+
+PREF_IDS.forEach(id => $(id).addEventListener("change", () => { savePrefs(); render(); }));
+$("pause").addEventListener("click", () => post(state.paused ? "/api/resume" : "/api/pause"));
+$("dismissIssues").addEventListener("click", () => {
+  // Remember exactly which warnings were cleared; Settings still lists them.
+  // Saved on its own, so the Settings page can undo it without this page writing it back.
+  state.dismissed = Object.fromEntries(Object.keys(state.flags).map(ip => [ip, flagKey(ip)]));
+  post("/api/prefs", JSON.stringify({ dismissedFlags: state.dismissed }));
+  render();
+});
+// The table is redrawn every second, so a row's tick box may be replaced
+// between press and release and a "click" would be lost. Act on the press.
+$("rows").addEventListener("pointerdown", ev => {
+  const cell = ev.target.closest("td.tick");
+  if (!cell) return;
+  ev.preventDefault();
+  const ip = cell.parentElement.dataset.ip;
+  setIgnored([ip], !state.ignored.has(ip));
+});
+$("showAll").addEventListener("change", ev => {
+  // Ticked: show everything. Unticked: hide every listed device, ready to pick a few.
+  const listed = [...document.querySelectorAll("#rows tr[data-ip]")].map(row => row.dataset.ip);
+  setIgnored(ev.target.checked ? [...state.ignored] : listed, !ev.target.checked);
+});
+[traffic, cpuChart].forEach(c => {
+  c.canvas.addEventListener("mousemove", ev => showTip(c, ev));
+  c.canvas.addEventListener("mouseleave", hideTip);
+});
+new ResizeObserver(drawCharts).observe($("charts"));
+connect();
+</script>
+</body>
+</html>

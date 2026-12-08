@@ -157,12 +157,18 @@ The database is `traffic.db` beside the code. To keep it elsewhere, set
 
 ## Limitations
 
-- **IPv4 only.** IPv6 traffic is not counted.
+- **IPv4 only.** This matters only if your router has IPv6 switched on and
+  your ISP provides it; that traffic is then not counted. With the router's
+  IPv6 package disabled (the RouterOS 6 default) nothing is missed.
 - **No login.** The dashboard listens on the local machine by default. If you
   open it to the network, anyone who can reach it can change its settings.
 - **It records only while running.** Traffic during downtime is not recovered; the gap is shown as a gap.
 - **History is per IP address.** A device that changes address appears as two entries (and is flagged).
-- **Devices behind another router** show as that router: one line for everything behind it.
+- **Devices behind a second router show as one line.** A downstream router
+  doing its own address translation presents everything behind it as a single
+  address, so the MikroTik, and therefore the monitor, cannot tell those
+  devices apart. To see them individually, run the second router as an access
+  point (or bridge) so its devices take their addresses from the MikroTik.
 - **FastTrack** counters are read and added in, but this has only been run on a router that does not use it.
 - The router password is stored in plain text in the database, as it is in `.env`.
 

@@ -1,0 +1,663 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Traffic History</title>
+<link rel="stylesheet" href="/common.css">
+</head>
+<body>
+<!-- Laid out like the live page: a toolbar strip, then the headline figures. -->
+<div class="toolbar">
+  <div class="controls">
+    <label title="How the chart draws the selected range">View
+      <select id="view">
+        <option value="pie" selected>Pie (share of traffic)</option><option value="bars">Bars</option><option value="area">Stacked area</option>
+        <option value="lines">Lines per device</option><option value="cumulative">Running total</option>
+        <option value="devices">Total per device</option>
+      </select>
+    </label>
+    <label>Range <select id="range"></select></label>
+    <span id="custom" hidden>
+      <label>From <input type="date" id="from"></label>
+      <label>To <input type="date" id="to"></label>
+    </span>
+    <span id="rangeLabel" class="rangelabel">-</span>
+    <span id="filter" hidden>Showing only <b id="filterName"></b> <button id="clearFilter">Show all devices</button></span>
+  </div>
+  <span class="sep"></span>
+  <div class="controls">
+    <label><input type="checkbox" id="blurNames"> Blur names</label>
+    <label><input type="checkbox" id="blurIps"> Blur IPs</label>
+  </div>
+  <div class="controls right">
+    <a class="nav" href="/">Live</a>
+    <a class="nav" href="/settings">Settings</a>
+  </div>
+</div>
+<div class="figures" id="tiles"></div>
+<main>
+  <div class="panel" id="tablewrap">
+    <table>
+      <thead><tr>
+        <th class="tick"><input type="checkbox" id="showAll" checked title="Tick to include every device; untick to leave them all out, then tick the ones you want"></th>
+        <th></th><th>Host</th><th>IP</th>
+        <th class="num">Download</th><th class="num">Upload</th><th class="num">Total</th><th class="num">Share</th>
+      </tr></thead>
+      <tbody id="rows" class="pick"></tbody>
+    </table>
+    <div id="empty">Loading…</div>
+  </div>
+  <div class="panel chart" id="historyChart">
+    <h2><span id="chartTitle" style="color:var(--text);font-weight:600">Usage over time</span> <span id="chartHint"></span></h2>
+    <div class="plot"><canvas id="cHistory"></canvas><div id="pieKey" class="piekey" hidden></div></div>
+  </div>
+</main>
+<div id="tip"></div>
+
+<script src="/common.js"></script>
+<script>
+"use strict";
+const DAY = 86400, HOUR = 3600;
+const state = { prefs: {}, months: [], data: null, hover: null, geom: null,
+                chart: null,          // bucket layout and series for the loaded range
+                hoverDevice: null,    // device under the pointer in the "Total per device" view
+                hoverSlice: null,     // index of the slice under the pointer in the pie view
+                otherOpen: false,     // pie view: the small devices are listed separately instead of as "Other"
+                keyHtml: "",          // the pie key as last written to the page
+                ip: null,             // set when one device is isolated by clicking its row
+                ignored: new Set() }; // devices unticked in the table: left out of the chart, tiles and shares
+const useBits = () => state.prefs.units === "bits";
+/** The devices that count towards the chart and the figures. */
+const counted = () => state.data.devices.filter(d => !state.ignored.has(d.ip));
+
+// --- ranges ---------------------------------------------------------------
+const nowS = () => Math.floor(Date.now() / 1000);
+/** Local midnight `offsetDays` from today, in epoch seconds. */
+function dayStart(offsetDays) {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() + offsetDays);
+  return Math.floor(d.getTime() / 1000);
+}
+const dateInputS = (id, addDays) => {
+  const d = new Date($(id).value + "T00:00:00");
+  d.setDate(d.getDate() + addDays);
+  return Math.floor(d.getTime() / 1000);
+};
+
+const PRESETS = [
+  ["today", "Today", () => [dayStart(0), nowS()]],
+  ["yesterday", "Yesterday", () => [dayStart(-1), dayStart(0)]],
+  ["d7", "Last 7 days", () => [dayStart(-6), nowS()]],
+  ["d30", "Last 30 days", () => [dayStart(-29), nowS()]],
+  ["d60", "Last 60 days", () => [dayStart(-59), nowS()]],
+];
+
+function fillRanges() {
+  const month = m => `<option value="month:${m.key}">${esc(m.label)}${m.end > nowS() ? " (so far)" : ""} · ${fmtBytes(m.rx + m.tx)}</option>`;
+  $("range").innerHTML =
+    `<optgroup label="Recent">${PRESETS.map(([value, label]) => `<option value="${value}">${label}</option>`).join("")}</optgroup>` +
+    `<optgroup label="By month">${state.months.map(month).join("") || "<option disabled>no data yet</option>"}</optgroup>` +
+    `<optgroup label="Other"><option value="custom">Custom dates…</option></optgroup>`;
+}
+
+/** [from, to] in epoch seconds for the selected range, or null if incomplete. */
+function selectedRange() {
+  const value = $("range").value;
+  if (value === "custom") {
+    if (!$("from").value || !$("to").value) return null;
+    const from = dateInputS("from", 0), to = dateInputS("to", 1);    // the "to" day is included
+    return to > from ? [from, Math.min(to, nowS())] : null;
+  }
+  if (value.startsWith("month:")) {
+    const m = state.months.find(m => m.key === value.slice(6));
+    return m ? [m.start, Math.min(m.end, nowS())] : null;
+  }
+  const preset = PRESETS.find(p => p[0] === value);
+  return preset ? preset[2]() : null;
+}
+
+// --- data -----------------------------------------------------------------
+async function load() {
+  $("custom").hidden = $("range").value !== "custom";
+  const range = selectedRange();
+  if (!range) return;
+  const ip = state.ip ? `&ip=${encodeURIComponent(state.ip)}` : "";
+  state.data = await (await fetch(`/api/history?from=${range[0]}&to=${range[1]}${ip}`)).json();
+  state.hover = null;
+  render();
+}
+
+const nameOf = ip => (state.data.devices.find(d => d.ip === ip) || {}).name || "";
+
+/** Colours follow the ranking by total over the whole range (the server sends
+ *  devices biggest first), skipping ignored devices, so an isolated device
+ *  keeps the colour it has in the full view. */
+function slotMap() {
+  return new Map(counted().slice(0, SLOTS.length).map((d, i) => [d.ip, i]));
+}
+
+/** Bucket layout and stacked series for the chart. Values are bytes per bucket. */
+function buildChart() {
+  const { from, to, step, offset, points, now } = state.data;
+  const first = (from + offset) - (from + offset) % step - offset;
+  const count = Math.max(1, Math.ceil((to - first) / step));
+  const slots = slotMap();
+  const owners = state.ip ? [state.ip] : [...slots.keys()];
+  const color = ip => SLOTS[slots.has(ip) ? slots.get(ip) : 0];
+  const make = () => owners.map(ip => ({ ip, color: color(ip), v: new Array(count).fill(0) }))
+                           .concat(state.ip ? [] : [{ ip: null, color: INK.other, v: new Array(count).fill(0) }]);
+  const down = make(), up = make();
+  const has = new Array(count).fill(false);
+  for (const point of points) {
+    const i = Math.round((point.t - first) / step);
+    if (i < 0 || i >= count) continue;
+    has[i] = true;
+    for (const ip in point.d) {
+      if (!state.ip && state.ignored.has(ip)) continue;      // isolating a device overrides its tick
+      let s = owners.indexOf(ip);
+      if (s < 0) s = owners.length;                   // folded into Other
+      if (!down[s]) continue;
+      down[s].v[i] += point.d[ip][RX];
+      up[s].v[i] += point.d[ip][TX];
+    }
+  }
+  return { first, count, step, down, up, has, now };
+}
+
+const columnSum = (series, i) => series.reduce((a, s) => a + s.v[i], 0);
+
+// --- formatting for this range ------------------------------------------------
+/** Short buckets read best as an average speed, long ones as a data volume. */
+const asRate = () => state.data.step < HOUR;
+const fmtValue = bytes => asRate() ? fmtRate(bytes / state.data.step) : fmtBytes(bytes);
+const stepLabel = step => step < HOUR ? `${step / 60} min` : step < DAY ? (step === HOUR ? "hour" : `${step / HOUR} hours`) : "day";
+function fmtWhen(t, withTime) {
+  const d = new Date(t * 1000);
+  const date = d.toLocaleDateString([], { day: "numeric", month: "short" });
+  return withTime ? `${date} ${d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })}` : date;
+}
+
+// --- rendering ------------------------------------------------------------
+function renderTable() {
+  const devices = state.data.devices, slots = slotMap();
+  const grand = counted().reduce((a, d) => a + d.rx + d.tx, 0);   // shares are of the counted devices
+  $("showAll").checked = !devices.some(d => state.ignored.has(d.ip));
+  $("rows").innerHTML = devices.map(d => {
+    const slot = slots.get(d.ip), all = d.rx + d.tx, hidden = state.ignored.has(d.ip);
+    const sw = slot !== undefined ? `<span class="sw" style="background:${SLOTS[slot]}"></span>` : hidden ? "" : OTHER_SWATCH;
+    const classes = [d.ip === state.ip ? "sel" : "", hidden ? "ignored" : ""].filter(Boolean).join(" ");
+    return `<tr data-ip="${esc(d.ip)}"${classes ? ` class="${classes}"` : ""}>` +
+      `<td class="tick"><input type="checkbox"${hidden ? "" : " checked"} title="Untick to leave this device out of the chart and the figures"></td>` +
+      `<td>${sw}</td><td class="host">${esc(d.name)}</td><td class="ip">${esc(d.ip)}</td>` +
+      `<td class="num">${fmtBytes(d.rx)}</td><td class="num">${fmtBytes(d.tx)}</td><td class="num">${fmtBytes(all)}</td>` +
+      `<td class="num">${grand && !hidden ? (all / grand * 100).toFixed(1) + "%" : ""}</td></tr>`;
+  }).join("");
+  $("empty").textContent = "Nothing was recorded in this range.";
+  $("empty").style.display = devices.length ? "none" : "";
+}
+
+/** One headline figure, in the same block style as the live page: a small
+ *  label, a large value, and a note beneath. An amount such as "26.1 GB" is
+ *  split so its unit can be small and grey. kind is "down" or "up" for the
+ *  coloured figures, or "text" for a value that is words rather than a number. */
+function tile(label, value, note, kind) {
+  const parts = kind === "text" ? null : String(value).match(/^([\d.,]+)\s*(\D.*)?$/);
+  const figure = parts ? `<span class="num">${parts[1]}</span><span class="unit">${parts[2] || ""}</span>`
+                       : `<span class="num text">${value}</span>`;
+  return `<div class="block${kind === "down" || kind === "up" ? " " + kind : ""}"><div class="label">${label.toUpperCase()}</div>` +
+         `<div class="speed">${figure}</div><div class="tot"><span class="note">${note || "&nbsp;"}</span></div></div>`;
+}
+
+function renderTiles(chart) {
+  const { devices, from, to, step } = state.data;
+  const included = counted(), leftOut = devices.length - included.length;
+  const shown = state.ip ? devices.filter(d => d.ip === state.ip) : included;
+  const rx = shown.reduce((a, d) => a + d.rx, 0), tx = shown.reduce((a, d) => a + d.tx, 0);
+  const tiles = [tile("▼ Download", fmtBytes(rx), "", "down"), tile("▲ Upload", fmtBytes(tx), "", "up"), tile("Combined", fmtBytes(rx + tx))];
+  if (!state.ip && included.length) {
+    const top = included[0], grand = rx + tx;
+    tiles.push(tile("Busiest device", deviceLabel(top.ip, top.name),
+                    `${fmtBytes(top.rx + top.tx)} · ${((top.rx + top.tx) / grand * 100).toFixed(0)}% of the traffic shown`, "text"));
+    tiles.push(tile("Devices with traffic", included.length, leftOut ? `${leftOut} more left out` : ""));
+  }
+  let peak = -1, peakAt = 0;
+  for (let i = 0; i < chart.count; i++) {
+    const v = columnSum(chart.down, i) + columnSum(chart.up, i);
+    if (v > peak) { peak = v; peakAt = i; }
+  }
+  if (peak > 0)
+    tiles.push(tile(`Busiest ${stepLabel(step)}`, fmtValue(peak), fmtWhen(chart.first + peakAt * step, step < DAY)));
+  const days = (to - from) / DAY;
+  if (days >= 1.5) tiles.push(tile("Average per day", fmtBytes((rx + tx) / days), `over ${days.toFixed(days < 10 ? 1 : 0)} days`));
+  if (!state.ip) {
+    let past = 0, recorded = 0;
+    for (let i = 0; i < chart.count; i++)
+      if (chart.first + i * step < chart.now) { past++; if (chart.has[i]) recorded++; }
+    if (past) tiles.push(tile("Recorded", (recorded / past * 100).toFixed(0) + "%",
+                              recorded < past ? "shaded areas were not monitored" : "no gaps in this range"));
+  }
+  $("tiles").innerHTML = tiles.join("");
+}
+
+// --- chart views ------------------------------------------------------------
+// The same data can be drawn several ways. Each view answers a different
+// question, named in its title; the choice is saved with the other preferences.
+const VIEWS = {
+  bars: { title: () => asRate() ? "Average speed over time" : "Data used over time",
+          hint: step => `one bar per ${stepLabel(step)}` },
+  area: { title: () => asRate() ? "Average speed over time" : "Data used over time",
+          hint: step => `stacked, one point per ${stepLabel(step)}` },
+  lines: { title: () => asRate() ? "Average speed per device" : "Data used per device",
+           hint: step => `one line per device, not stacked, one point per ${stepLabel(step)}` },
+  cumulative: { title: () => "Running total", hint: () => "how the total builds up across the range" },
+  devices: { title: () => "Total per device", hint: () => "biggest first · solid is download, pale is upload" },
+  pie: { title: () => state.ip ? "Download against upload" : "Share of traffic",
+         hint: () => state.ip ? "solid is download, pale is upload" : "each device as a share of the total · under 1% grouped as Other" },
+};
+const PIE_MIN_SHARE = 0.01;       // smaller slices than this are too thin to see, and join "Other"
+const NO_AXES = ["devices", "pie"];     // views that are not drawn against time
+const view = () => VIEWS[$("view").value] ? $("view").value : "pie";
+
+/** The series as the current view shows them. Most views show each bucket's
+ *  own figure; the running total adds them up from the start of the range,
+ *  and is always a volume rather than a speed. */
+function shownSeries(chart) {
+  if (view() !== "cumulative") return { down: chart.down, up: chart.up, rate: asRate() };
+  const running = series => series.map(s => {
+    let sum = 0;
+    return { ...s, v: s.v.map(v => (sum += v)) };
+  });
+  return { down: running(chart.down), up: running(chart.up), rate: false };
+}
+
+/** A device name for drawing on the canvas, where the CSS blur cannot reach:
+ *  hidden names and addresses become a row of blocks instead. */
+function canvasLabel(ip, name) {
+  const hidden = name ? state.prefs.blurNames : state.prefs.blurIps;
+  const text = name || ip;
+  return hidden ? "▒".repeat(Math.min(text.length, 14)) : text;
+}
+
+function drawChart(chart) {
+  state.geom = null;
+  const p = prepare($("cHistory"));
+  if (!p) return;
+  $("pieKey").hidden = view() !== "pie";
+  if (view() === "devices") { drawDevices(p); return; }
+  if (view() === "pie") { drawPie(p); return; }
+  const { g, pw, ph } = p;
+  const { first, count, step, has, now } = chart;
+  const { down, up, rate } = shownSeries(chart);
+  const kind = view(), stacked = kind !== "lines";
+  // The scale must fit the tallest stack, or for unstacked lines the tallest single line.
+  const peakOf = series => {
+    let peak = 0;
+    for (let i = 0; i < count; i++)
+      peak = Math.max(peak, stacked ? columnSum(series, i) : Math.max(0, ...series.map(s => s.v[i])));
+    return peak;
+  };
+  // Displayed units: a speed for short buckets, a volume for long ones.
+  const k = rate ? (useBits() ? 8 : 1) / step : 1, base = rate ? unitBase() : 1024;
+  const yOf = mirroredAxis(g, pw, ph, peakOf(down) * k, peakOf(up) * k, base, m => rate ? fmtRate(m / (useBits() ? 8 : 1)) : fmtBytes(m));
+  const Y = bytes => yOf(bytes * k);
+  const bw = pw / count, X = i => PAD.l + i * bw, mid = i => X(i) + bw / 2;
+  const past = i => first + i * step < now;
+
+  if (!state.ip) {                                    // shade buckets in which nothing was recorded
+    g.fillStyle = INK.gap;
+    for (let i = 0; i < count; i++)
+      if (!has[i] && past(i)) g.fillRect(X(i), PAD.t, bw, ph);
+  }
+
+  // Lines and areas are drawn in unbroken runs of buckets. A bucket with
+  // nothing recorded breaks the run, except in the running total (which simply
+  // stays level through it) and when one device is isolated (an empty bucket
+  // then just means that device was idle).
+  const joins = i => past(i) && (kind === "cumulative" || state.ip || has[i]);
+  const runs = [];
+  for (let i = 0; i < count; i++) {
+    if (!joins(i)) continue;
+    const run = runs[runs.length - 1];
+    if (run && run[1] === i - 1) run[1] = i; else runs.push([i, i]);
+  }
+
+  g.save();
+  g.beginPath(); g.rect(PAD.l, PAD.t, pw, ph); g.clip();
+  for (const [series, sign] of [[down, 1], [up, -1]]) {
+    const acc = new Array(count).fill(0);
+    for (const s of series) {
+      if (!s.v.some(v => v > 0)) continue;
+      if (kind === "bars") {
+        const gap = bw >= 4 ? 1 : 0;                  // a sliver of surface between bars when they are wide enough
+        g.fillStyle = s.color;
+        for (let i = 0; i < count; i++) {
+          if (!s.v[i]) continue;
+          const y0 = Y(sign * acc[i]), y1 = Y(sign * (acc[i] + s.v[i]));
+          g.fillRect(X(i), Math.min(y0, y1), Math.max(1, bw - gap), Math.abs(y1 - y0));
+        }
+      } else if (kind === "lines") {
+        g.strokeStyle = s.color; g.lineWidth = 2; g.lineJoin = "round";
+        for (const [a, b] of runs) {
+          g.beginPath();
+          if (a === b) { g.moveTo(X(a), Y(sign * s.v[a])); g.lineTo(X(a) + bw, Y(sign * s.v[a])); }
+          else for (let i = a; i <= b; i++) i === a ? g.moveTo(mid(i), Y(sign * s.v[i])) : g.lineTo(mid(i), Y(sign * s.v[i]));
+          g.stroke();
+        }
+      } else {                                        // area and running total: stacked filled bands
+        for (const [a, b] of runs) {
+          const left = i => i === a ? X(a) : mid(i), right = i => i === b ? X(b) + bw : mid(i);
+          g.beginPath();
+          g.moveTo(left(a), Y(sign * (acc[a] + s.v[a])));
+          for (let i = a; i <= b; i++) g.lineTo(i === b ? right(b) : mid(i), Y(sign * (acc[i] + s.v[i])));
+          for (let i = b; i >= a; i--) g.lineTo(i === a ? left(a) : i === b ? right(b) : mid(i), Y(sign * acc[i]));
+          g.closePath();
+          g.fillStyle = s.color; g.fill();
+          g.strokeStyle = INK.surface; g.lineWidth = 1; g.stroke();     // surface-coloured seam between bands
+        }
+      }
+      if (stacked) for (let i = 0; i < count; i++) acc[i] += s.v[i];
+    }
+  }
+  g.restore();
+  hLine(g, Y(0), pw, INK.axis);
+
+  const span = count * step;
+  g.fillStyle = INK.text2; g.textBaseline = "top";
+  for (let i = 0; i <= 4; i++) {
+    g.textAlign = i === 0 ? "left" : i === 4 ? "right" : "center";
+    const t = first + span * i / 4;
+    const text = span <= DAY ? new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })
+                             : fmtWhen(t, span <= 3 * DAY);
+    g.fillText(text, PAD.l + pw * i / 4, PAD.t + ph + 5);
+  }
+  if (state.hover !== null) {
+    g.strokeStyle = INK.text2; g.lineWidth = 1;
+    g.strokeRect(Math.round(X(state.hover)) + 0.5, PAD.t + 0.5, Math.max(1, Math.round(bw) - 1), ph - 1);
+  }
+  state.geom = { chart, bw, down, up, rate };
+}
+
+/** "Total per device": one horizontal bar per device, biggest first, with the
+ *  download part solid and the upload part in a paler tint of the same colour. */
+function drawDevices({ g, pw, ph }) {
+  const slots = slotMap();
+  const devices = state.ip ? state.data.devices.filter(d => d.ip === state.ip) : counted();
+  const width = PAD.l + pw, height = PAD.t + ph + PAD.b - 6;     // this view has no axes, so it uses the whole canvas
+  const rowHeight = Math.max(16, Math.min(28, Math.floor(height / Math.max(1, devices.length))));
+  const fits = Math.max(1, Math.floor(height / rowHeight));
+  const rows = devices.slice(0, devices.length > fits ? fits - 1 : fits);    // keep a line for "and N more"
+  const labels = rows.map(d => canvasLabel(d.ip, d.name));
+  g.textBaseline = "middle";
+  const labelWidth = Math.min(190, Math.max(40, ...labels.map(text => g.measureText(text).width))) + 12;
+  const valueWidth = g.measureText("999.99 GB").width + 10;
+  const barLeft = 8 + labelWidth, barRoom = Math.max(20, width - barLeft - valueWidth - 8);
+  const biggest = Math.max(1, ...rows.map(d => d.rx + d.tx));
+  const bands = [];
+  rows.forEach((d, i) => {
+    const y = PAD.t + i * rowHeight, thick = Math.max(6, rowHeight - 8), top = y + (rowHeight - thick) / 2;
+    const color = SLOTS[slots.has(d.ip) ? slots.get(d.ip) : 0];
+    g.fillStyle = d.ip === state.hoverDevice ? INK.text : INK.text2;
+    g.textAlign = "right";
+    g.fillText(labels[i], barLeft - 8, y + rowHeight / 2, labelWidth - 8);
+    const downWidth = barRoom * d.rx / biggest, upWidth = barRoom * d.tx / biggest;
+    g.fillStyle = slots.has(d.ip) || state.ip ? color : INK.other;
+    g.fillRect(barLeft, top, Math.max(1, downWidth), thick);
+    g.globalAlpha = 0.45;                             // upload: the same colour, paler
+    g.fillRect(barLeft + downWidth + (downWidth >= 2 && upWidth >= 2 ? 1 : 0), top, upWidth, thick);
+    g.globalAlpha = 1;
+    g.fillStyle = INK.text; g.textAlign = "left";
+    g.fillText(fmtBytes(d.rx + d.tx), barLeft + downWidth + upWidth + 8, y + rowHeight / 2);
+    bands.push({ y0: y, y1: y + rowHeight, device: d });
+  });
+  if (devices.length > rows.length) {
+    g.fillStyle = INK.text2; g.textAlign = "left";
+    g.fillText(`and ${devices.length - rows.length} more (see the table)`, barLeft, PAD.t + rows.length * rowHeight + rowHeight / 2);
+  }
+  state.geom = { bands };
+}
+
+/** The slices of the pie, biggest first: one per coloured device with at
+ *  least 1% of the traffic, then the small ones. The small ones are drawn as
+ *  a single "Other" slice until the user opens it (state.otherOpen), when each
+ *  gets its own slice. With one device isolated the pie shows that device's
+ *  download against its upload instead. */
+function pieSlices() {
+  const slots = slotMap();
+  if (state.ip) {
+    const d = state.data.devices.find(x => x.ip === state.ip);
+    if (!d) return [];
+    const color = SLOTS[slots.has(d.ip) ? slots.get(d.ip) : 0];
+    return [{ html: "Download", value: d.rx, color, alpha: 1, device: d },
+            { html: "Upload", value: d.tx, color, alpha: 0.45, device: d }].filter(s => s.value > 0);
+  }
+  const devices = counted(), total = devices.reduce((a, d) => a + d.rx + d.tx, 0);
+  const slice = (d, small) => ({ html: deviceLabel(d.ip, d.name), value: d.rx + d.tx, alpha: 1, device: d, small,
+                                 color: slots.has(d.ip) ? SLOTS[slots.get(d.ip)] : INK.other });
+  const big = [], small = [];
+  for (const d of devices) {
+    if (d.rx + d.tx <= 0) continue;
+    (slots.has(d.ip) && (d.rx + d.tx) / total >= PIE_MIN_SHARE ? big : small).push(slice(d, false));
+  }
+  if (!small.length) return big;
+  if (state.otherOpen) return big.concat(small.map(s => ({ ...s, small: true })));
+  return big.concat([{ html: `Other (${small.length} device${small.length === 1 ? "" : "s"})`, other: true, alpha: 1,
+                       value: small.reduce((a, s) => a + s.value, 0), color: INK.other, device: null }]);
+}
+
+/** The key beside the pie, as page text rather than canvas text: it stays
+ *  sharp, the privacy blur applies to it, and its lines can be clicked.
+ *  "Other" opens into the devices it stands for, and closes again. */
+function pieKeyHtml(slices, total) {
+  const row = (slice, index) =>
+    `<div class="keyrow${slice.small ? " sub" : ""}${slice.other ? " toggle" : ""}" data-index="${index}"` +
+    `${slice.other ? ' data-toggle="1" title="Click to list these devices separately"' : ""}>` +
+    `<span class="sw" style="background:${slice.color};opacity:${slice.alpha}"></span>` +
+    `<span class="name">${slice.other ? "▸ " : ""}${slice.html}</span>` +
+    `<span class="num">${(slice.value / total * 100).toFixed(1)}%</span><span class="num">${fmtBytes(slice.value)}</span></div>`;
+  const firstSmall = slices.findIndex(s => s.small);
+  return slices.map((slice, index) =>
+    (index === firstSmall ? `<div class="keyrow toggle head" data-toggle="1" title="Click to group these as Other again">` +
+       `<span></span><span class="name">▾ Other, listed separately</span><span></span><span></span></div>` : "") + row(slice, index)).join("");
+}
+
+/** "Share of traffic": a ring with the total in the middle and a key beside it. */
+function drawPie({ g, pw, ph }) {
+  const slices = pieSlices(), total = slices.reduce((a, s) => a + s.value, 0);
+  const width = PAD.l + pw, height = PAD.t + ph + PAD.b - 6;     // no axes in this view, so it uses the whole canvas
+  const key = $("pieKey");
+  if (!total) { key.innerHTML = ""; return; }
+  const keyWidth = Math.round(Math.min(460, width * 0.52));       // the key needs room for a name, a share and an amount
+  key.style.width = keyWidth + "px";
+  const html = pieKeyHtml(slices, total);
+  if (html !== state.keyHtml) { key.innerHTML = state.keyHtml = html; }   // only when it changes, so clicks are not lost
+
+  const room = width - keyWidth;
+  const radius = Math.round(Math.max(30, Math.min(height / 2 - 12, room / 2 - 16)));
+  const inner = Math.round(radius * 0.58), cx = Math.round(room / 2), cy = Math.round(PAD.t + height / 2);
+  let angle = -Math.PI / 2;                           // start at twelve o'clock, biggest first, clockwise
+  slices.forEach((slice, i) => {
+    slice.from = angle;
+    slice.to = angle += slice.value / total * Math.PI * 2;
+    const lift = i === state.hoverSlice ? 5 : 0;      // the hovered slice stands out a little
+    g.beginPath();
+    g.arc(cx, cy, radius + lift, slice.from, slice.to);
+    g.arc(cx, cy, inner, slice.to, slice.from, true);
+    g.closePath();
+    g.globalAlpha = slice.alpha; g.fillStyle = slice.color; g.fill();
+    g.globalAlpha = 1;
+    g.strokeStyle = INK.surface; g.lineWidth = slices.length > 12 ? 1 : 2; g.stroke();   // a gap of surface between slices
+  });
+  g.textAlign = "center"; g.textBaseline = "middle";
+  g.fillStyle = INK.text; g.font = "600 18px system-ui, 'Segoe UI', sans-serif";
+  g.fillText(fmtBytes(total), cx, cy - 8);
+  g.fillStyle = INK.text2; g.font = FONT;
+  g.fillText(state.ip ? "this device" : "total", cx, cy + 12);
+  state.geom = { pie: { cx, cy, radius, inner, slices, total } };
+}
+
+function render() {
+  if (!state.data) return;
+  // The theme is a saved choice shared with the live page; it changes what the chart draws with.
+  if (!THEME_IN_URL && document.documentElement.dataset.theme !== (state.prefs.theme === "light" ? "light" : "dark")) applyTheme(state.prefs.theme);
+  setBlur(state.prefs.blurNames, state.prefs.blurIps);
+  const { from, to, step } = state.data;
+  $("rangeLabel").textContent = `${fmtWhen(from, to - from <= 3 * DAY)} – ${fmtWhen(to, to - from <= 3 * DAY)}`;
+  $("filter").hidden = !state.ip;
+  if (state.ip) $("filterName").innerHTML = deviceLabel(state.ip, nameOf(state.ip));
+  const kind = VIEWS[view()];
+  $("chartTitle").textContent = kind.title();
+  const leftOut = state.ip ? 0 : state.data.devices.length - counted().length;
+  $("chartHint").textContent = (NO_AXES.includes(view()) ? "" : "▼ download   ·   ▲ upload   ·   ") + kind.hint(step) +
+    (leftOut ? `   ·   ${leftOut} device${leftOut === 1 ? "" : "s"} left out` : "");
+  const chart = buildChart();
+  state.chart = chart;
+  renderTable();
+  renderTiles(chart);
+  drawChart(chart);
+}
+
+// --- hover and wiring -----------------------------------------------------
+function showTip(ev) {
+  const geom = state.geom;
+  if (!geom) return;
+  const box = $("cHistory").getBoundingClientRect();
+  if (geom.pie) {                                     // "Share of traffic": the slice under the pointer
+    const { cx, cy, radius, inner, slices, total } = geom.pie;
+    const x = ev.clientX - box.left, y = ev.clientY - box.top, distance = Math.hypot(x - cx, y - cy);
+    const turn = (Math.atan2(y - cy, x - cx) + Math.PI * 2.5) % (Math.PI * 2) - Math.PI / 2;   // angle from twelve o'clock
+    const index = distance >= inner && distance <= radius + 6 ? slices.findIndex(s => turn >= s.from && turn < s.to) : -1;
+    if (index < 0) { hideTip(); return; }
+    const slice = slices[index], d = slice.device;
+    state.hoverSlice = index;
+    $("cHistory").style.cursor = slice.other || slice.small ? "pointer" : "";
+    placeTip($("tip"), ev,
+      `<div class="t">${slice.html}${slice.other ? " · click to list them" : ""}</div>` +
+      (d && !state.ip ? `<div class="r">▼ download<b>${fmtBytes(d.rx)}</b></div><div class="r">▲ upload<b>${fmtBytes(d.tx)}</b></div>` : "") +
+      `<div class="r">${state.ip ? "Amount" : "Total"}<b>${fmtBytes(slice.value)}</b></div>` +
+      `<div class="r">Share<b>${(slice.value / total * 100).toFixed(1)}%</b></div>`);
+    drawChart(state.chart);
+    return;
+  }
+  if (geom.bands) {                                   // "Total per device": the hovered device's figures
+    const y = ev.clientY - box.top;
+    const band = geom.bands.find(b => y >= b.y0 && y < b.y1);
+    if (!band) { hideTip(); return; }
+    const d = band.device, all = counted().reduce((a, x) => a + x.rx + x.tx, 0);
+    state.hoverDevice = d.ip;
+    placeTip($("tip"), ev,
+      `<div class="t">${deviceLabel(d.ip, d.name)}</div>` +
+      `<div class="r">▼ download<b>${fmtBytes(d.rx)}</b></div><div class="r">▲ upload<b>${fmtBytes(d.tx)}</b></div>` +
+      `<div class="r">Total<b>${fmtBytes(d.rx + d.tx)}</b></div>` +
+      (all && !state.ip ? `<div class="r">Share<b>${((d.rx + d.tx) / all * 100).toFixed(1)}%</b></div>` : ""));
+    drawChart(state.chart);
+    return;
+  }
+  const { chart, bw, down, up, rate } = geom;
+  const i = Math.floor((ev.clientX - box.left - PAD.l) / bw);
+  if (i < 0 || i >= chart.count) { hideTip(); return; }
+  state.hover = i;
+  const t = chart.first + i * chart.step;
+  const shown = bytes => rate ? fmtRate(bytes / chart.step) : fmtBytes(bytes);
+  const rows = series => series.map(s => ({ s, v: s.v[i] })).filter(r => r.v > 0).sort((a, b) => b.v - a.v)
+    .map(r => `<div class="r"><span class="sw" style="background:${r.s.color}"></span>` +
+              `${r.s.ip ? deviceLabel(r.s.ip, nameOf(r.s.ip)) : "Other"}<b>${shown(r.v)}</b></div>`).join("");
+  const none = !chart.has[i] && !state.ip && t < chart.now ? " · nothing recorded" : "";
+  const until = view() === "cumulative" ? " · total so far" : "";
+  const when = chart.step < DAY ? `${fmtWhen(t, true)} – ${fmtWhen(t + chart.step, true).split(" ").pop()}` : fmtWhen(t, false);
+  placeTip($("tip"), ev,
+    `<div class="t">${when}${until}${none}</div>` +
+    `<div class="t">▼ download ${shown(columnSum(down, i))}</div>${rows(down)}` +
+    `<div class="t">▲ upload ${shown(columnSum(up, i))}</div>${rows(up)}`);
+  drawChart(chart);
+}
+function hideTip() {
+  $("tip").style.display = "none";
+  state.hover = null;
+  state.hoverDevice = null;
+  state.hoverSlice = null;
+  $("cHistory").style.cursor = "";
+  if (state.chart) drawChart(state.chart);
+}
+
+$("range").addEventListener("change", load);
+$("from").addEventListener("change", load);
+$("to").addEventListener("change", load);
+$("clearFilter").addEventListener("click", () => { state.ip = null; load(); });
+/** Tick or untick devices. The choice is saved on the server, separately from
+ *  the live page's, and applies to every range. */
+function setIgnored(ips, ignore) {
+  for (const ip of ips) ignore ? state.ignored.add(ip) : state.ignored.delete(ip);
+  post("/api/prefs", JSON.stringify({ historyIgnored: [...state.ignored] }));
+  render();
+}
+$("rows").addEventListener("click", ev => {
+  const row = ev.target.closest("tr[data-ip]");
+  if (!row) return;
+  if (ev.target.closest("td.tick")) {                 // the tick box: include or leave out
+    setIgnored([row.dataset.ip], !state.ignored.has(row.dataset.ip));
+    return;
+  }
+  state.ip = state.ip === row.dataset.ip ? null : row.dataset.ip;    // elsewhere: isolate; click again to show all
+  load();
+});
+$("showAll").addEventListener("change", ev => {
+  // Ticked: include everything. Unticked: leave every listed device out, ready to pick a few.
+  const listed = state.data ? state.data.devices.map(d => d.ip) : [];
+  setIgnored(ev.target.checked ? [...state.ignored] : listed, !ev.target.checked);
+});
+/** Open "Other" into its devices, or fold them back. */
+function toggleOther() {
+  state.otherOpen = !state.otherOpen;
+  hideTip();
+}
+$("cHistory").addEventListener("click", () => {
+  const pie = state.geom && state.geom.pie, slice = pie && pie.slices[state.hoverSlice];
+  if (slice && (slice.other || slice.small)) toggleOther();
+});
+$("pieKey").addEventListener("click", ev => { if (ev.target.closest("[data-toggle]")) toggleOther(); });
+// Pointing at a key line lifts its slice, as pointing at the slice does.
+$("pieKey").addEventListener("mouseover", ev => {
+  const row = ev.target.closest("[data-index]");
+  const index = row ? Number(row.dataset.index) : null;
+  if (index !== state.hoverSlice) { state.hoverSlice = index; if (state.chart) drawChart(state.chart); }
+});
+$("pieKey").addEventListener("mouseleave", () => { state.hoverSlice = null; if (state.chart) drawChart(state.chart); });
+$("cHistory").addEventListener("mousemove", showTip);
+$("cHistory").addEventListener("mouseleave", hideTip);
+new ResizeObserver(() => { if (state.chart) drawChart(state.chart); }).observe($("historyChart"));
+
+(async function start() {
+  [state.prefs, state.months] = await Promise.all([
+    fetch("/api/prefs").then(r => r.json()), fetch("/api/months").then(r => r.json())]);
+  // The blur choices are the same ones the live page uses, saved on the server.
+  markDemo(state.prefs.demo);
+  const saved = state.prefs.historyIgnored;
+  state.ignored = new Set(Array.isArray(saved) ? saved.map(String) : []);
+  for (const id of ["blurNames", "blurIps"]) {
+    $(id).checked = state.prefs[id] === true;
+    $(id).addEventListener("change", () => {
+      state.prefs[id] = $(id).checked;
+      post("/api/prefs", JSON.stringify({ [id]: $(id).checked }));
+      render();
+    });
+  }
+  // The chart view is a saved choice too.
+  if (VIEWS[state.prefs.historyView]) $("view").value = state.prefs.historyView;
+  $("view").addEventListener("change", () => {
+    post("/api/prefs", JSON.stringify({ historyView: $("view").value }));
+    hideTip();
+    render();
+  });
+  fillRanges();
+  // ?view=bars&range=d7 in the address opens the page on that view and range
+  // for this visit, without changing what is saved.
+  const asked = new URLSearchParams(location.search);
+  if (VIEWS[asked.get("view")]) $("view").value = asked.get("view");
+  if ([...$("range").options].some(o => o.value === asked.get("range"))) $("range").value = asked.get("range");
+  load();
+})();
+</script>
+</body>
+</html>

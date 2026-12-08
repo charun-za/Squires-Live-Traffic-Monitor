@@ -1,0 +1,16 @@
+# Private to each install: router login, your devices' names and addresses,
+# and the recorded traffic. Never commit these.
+.env
+ips.txt
+traffic.db*
+demo.db*
+
+# Run-time and build leftovers
+server-*.pid
+__pycache__/
+desktop/bin/
+desktop/obj/
+
+# Editor and assistant working files
+.claude/
+.vscode/

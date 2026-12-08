@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Small desktop window showing the live figures from the traffic monitor
+       server (../server.py).
+         dotnet build -c Release    the viewer: bin/Release/net8.0-windows/TrafficViewer.exe
+         dotnet build -c Demo       the demo build: bin/Demo/net8.0-windows/TrafficViewerDemo.exe,
+                                    which always watches the demo monitor (../server.py started
+                                    with its demo switch; see demo.bat) and never saves anything,
+                                    so it cannot disturb the real setup.
+       (An XML comment may not contain two hyphens in a row, hence no literal switches here.) -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>TrafficViewer</AssemblyName>
+    <RootNamespace>TrafficViewer</RootNamespace>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Configurations>Debug;Release;Demo</Configurations>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Demo'">
+    <DefineConstants>$(DefineConstants);DEMO</DefineConstants>
+    <AssemblyName>TrafficViewerDemo</AssemblyName>
+    <Optimize>true</Optimize>
+  </PropertyGroup>
+
+</Project>

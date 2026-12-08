@@ -1,0 +1,218 @@
+/* Shared styles for the traffic monitor pages (live dashboard, history, settings).
+   The look matches the desktop viewer (desktop/Theme.cs): same colours, same
+   header blocks, same slim scroll bars. Dark is the default; the light set is
+   switched on with data-theme="light" on <html> (see applyTheme in common.js). */
+:root {
+  color-scheme: dark;
+  --page: #0b0b0b;
+  --surface: #191919;
+  --text: #efefef;
+  --text-2: #9c9c9c;
+  --grid: #303030;
+  --axis: #474747;
+  --border: rgba(255, 255, 255, 0.10);
+  --other: #6e6e6e;        /* devices ranked below the coloured ones */
+  --tip: #242424;          /* hover box on the graphs */
+  --hover: rgba(255, 255, 255, 0.06);      /* row or button under the pointer */
+  --shade: rgba(255, 255, 255, 0.07);      /* ignored or selected row */
+  --down: #338ced;         /* download figures */
+  --up: #e76624;           /* upload figures */
+  --critical: #dc3c3d;
+  --warning: #fbb315;
+  --good: #0aac23;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --page: #f3f3f3;
+  --surface: #ffffff;
+  --text: #191919;
+  --text-2: #666666;
+  --grid: #e7e7e7;
+  --axis: #c2c2c2;
+  --border: rgba(11, 11, 11, 0.10);
+  --other: #a3a3a3;
+  --tip: #ffffff;
+  --hover: rgba(0, 0, 0, 0.05);
+  --shade: rgba(0, 0, 0, 0.06);
+  --down: #1b5aa1;         /* deepened so coloured text stays readable on white */
+  --up: #b05223;
+}
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--axis) transparent; }
+/* Slim rounded scroll bars in the theme's colours, as in the viewer. */
+::-webkit-scrollbar { width: 12px; height: 12px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--axis); border-radius: 6px; border: 3px solid var(--surface); }
+::-webkit-scrollbar-thumb:hover { background: var(--text-2); }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--page); color: var(--text);
+  font: 13px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+header {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 28px;
+  padding: 10px 14px; background: var(--surface); border-bottom: 1px solid var(--border);
+}
+
+/* Live page: a toolbar strip, then the headline figures, as in the viewer. */
+.toolbar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px;
+  padding: 6px 12px; background: var(--surface); border-bottom: 1px solid var(--axis); color: var(--text-2);
+}
+.toolbar .controls { margin-left: 0; }
+.toolbar .controls.right { margin-left: auto; }
+/* Marks a page of simulated data (see markDemo in common.js). */
+.demo { background: var(--warning); color: #191919; font-weight: 700; padding: 2px 9px; border-radius: 4px; white-space: nowrap; }
+.toolbar .sep { width: 1px; align-self: stretch; background: var(--axis); margin: 2px 0; }
+.figures {
+  display: flex; flex-wrap: wrap; align-items: stretch; gap: 10px 0;
+  padding: 8px 12px 10px; background: var(--surface); border-bottom: 1px solid var(--axis);
+}
+.block { padding: 0 18px; border-left: 1px solid var(--grid); min-width: 13.5em; }
+.block:first-child { padding-left: 0; border-left: 0; }
+.block .label { color: var(--text-2); font-size: 11px; font-weight: 700; letter-spacing: .02em; }
+.block .speed { white-space: nowrap; line-height: 1.15; }
+.block .num { font-size: 27px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.block .unit { color: var(--text-2); margin-left: 4px; }
+.block .tot { white-space: nowrap; }
+.block .tot b { font-size: 15px; font-variant-numeric: tabular-nums; }
+.block .note { color: var(--text-2); }
+/* Download and upload carry their own colour; combined stays in the text colour. */
+.block.down .num, .block.down .tot b, .block.down .arrow { color: var(--down); }
+.block.up .num, .block.up .tot b, .block.up .arrow { color: var(--up); }
+.figures #status { margin-left: auto; align-self: flex-start; }
+/* A figure that is words, not a number (History's "busiest device"). */
+.block .num.text { font-size: 18px; line-height: 31px; }
+.toolbar .rangelabel { color: var(--text); font-weight: 600; white-space: nowrap; }
+.toolbar .title { color: var(--text); font-weight: 600; }
+
+/* History pie view: the key beside the ring, as page text so it stays sharp. */
+.piekey {
+  position: absolute; top: 0; bottom: 0; right: 0; overflow-y: auto;
+  display: flex; flex-direction: column; padding: 4px 6px 4px 0;
+}
+.piekey::before, .piekey::after { content: ""; flex: 1; }     /* centres the list, yet lets a long one scroll from its top */
+.keyrow {
+  display: grid; grid-template-columns: 12px minmax(0, 1fr) 4.2em 5.6em; gap: 10px; align-items: center;
+  padding: 3px 8px; border-radius: 4px; white-space: nowrap;
+}
+.keyrow:hover { background: var(--hover); }
+.keyrow .name { overflow: hidden; text-overflow: ellipsis; color: var(--text-2); }
+.keyrow:hover .name { color: var(--text); }
+.keyrow .num { text-align: right; font-variant-numeric: tabular-nums; }
+.keyrow.sub { padding-left: 22px; }
+.keyrow.toggle { cursor: pointer; }
+.keyrow.head .name { color: var(--text); font-weight: 600; }
+.stat { display: flex; align-items: baseline; gap: 8px; }
+.stat .label { color: var(--text-2); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+.stat .rate { font-size: 20px; font-weight: 600; min-width: 7.5em; }
+.stat .rate.narrow { min-width: 3em; }
+.stat .rate.fit { min-width: 0; }
+.stat .total { color: var(--text-2); }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; margin-left: auto; color: var(--text-2); }
+.controls label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; white-space: nowrap; }
+.controls select, .controls button {
+  background: var(--page); color: var(--text); border: 1px solid var(--axis);
+  border-radius: 4px; padding: 3px 8px; font: inherit; cursor: pointer;
+}
+.controls button:hover, .controls select:hover { border-color: var(--text-2); }
+#status { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 12px; }
+#status .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); }
+#status.bad .dot { background: var(--critical); }
+#status.paused .dot { background: var(--warning); }
+main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(760px, 52%) 1fr; gap: 10px; padding: 10px; }
+.panel { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; min-height: 0; min-width: 0; }
+#tablewrap { overflow: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 4px 10px; text-align: left; white-space: nowrap; }
+th {
+  position: sticky; top: 0; background: var(--surface); color: var(--text-2);
+  font-weight: 500; font-size: 12px; border-bottom: 1px solid var(--axis); z-index: 1;
+}
+td { border-bottom: 1px solid var(--grid); }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+td.host, td.hostcell { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+td.ip { color: var(--text-2); font-variant-numeric: tabular-nums; }
+tr.idle td { color: var(--text-2); }
+.sw { display: inline-block; width: 12px; height: 12px; vertical-align: -1px; }
+.sw.other { background: var(--other); }
+/* An ignored device has no colour: an empty outline where it would be. */
+.sw.hollow { border: 1px solid var(--text-2); }
+tbody tr:hover { background: var(--hover); }
+/* Privacy blur for screenshots: names and addresses are toggled separately. */
+body.blur-names .host, body.blur-ips .ip { filter: blur(5px); user-select: none; }
+#empty { padding: 24px; color: var(--text-2); }
+a.nav { color: var(--text); text-decoration: none; border: 1px solid var(--axis); border-radius: 4px; padding: 3px 10px; white-space: nowrap; }
+a.nav:hover { border-color: var(--text-2); }
+
+/* History page */
+.controls input[type="date"] {
+  background: var(--page); color: var(--text); border: 1px solid var(--axis);
+  border-radius: 4px; padding: 2px 6px; font: inherit;
+}
+.tiles { display: flex; flex-wrap: wrap; gap: 10px; padding: 10px 10px 0; }
+.tile { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 8px 14px; min-width: 130px; }
+.tile .label { color: var(--text-2); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+.tile .value { font-size: 20px; font-weight: 600; white-space: nowrap; }
+.tile .note { color: var(--text-2); font-size: 12px; white-space: nowrap; }
+tbody.pick tr { cursor: pointer; }
+tbody.pick tr.sel { background: var(--shade); }
+#historyChart { display: flex; flex-direction: column; }
+
+/* Duplicate-device warnings (live table and Settings) */
+.warn { color: var(--warning); cursor: help; margin-left: 6px; }
+a.issues { color: var(--warning); text-decoration: none; white-space: nowrap; }
+a.issues:hover { text-decoration: underline; }
+/* Ignored devices, as in the viewer: shaded row, dimmed text, name struck through. */
+tr.ignored { background: var(--shade); }
+tr.ignored td { color: var(--text-2); }
+tr.ignored .host { text-decoration: line-through; }
+td.tick, th.tick { width: 1%; padding-right: 0; }
+
+/* Settings page */
+body.scroll { overflow: auto; }
+/* Privacy blur for screenshots. A blurred box clears while you type in it. */
+body.blur-sensitive .sens:not(:focus) { filter: blur(5px); user-select: none; }
+label.colblur { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.page { padding: 10px; display: grid; gap: 10px; grid-template-columns: minmax(0, 2fr) minmax(320px, 1fr); align-items: start; }
+/* The device table is wider than its panel on most screens: it scrolls
+   sideways inside the panel instead of spilling over the one beside it. */
+.page .panel { padding: 12px 14px; overflow-x: auto; }
+.page h2 { margin: 0 0 4px; font-size: 14px; }
+.page p.hint { margin: 0 0 10px; color: var(--text-2); }
+.page input[type="text"], .page input[type="password"], .page input[type="number"], .page input[type="search"] {
+  background: var(--page); color: var(--text); border: 1px solid var(--axis);
+  border-radius: 4px; padding: 3px 7px; font: inherit; width: 100%;
+}
+.page input:focus { outline: 1px solid var(--text-2); }
+.page td.src { color: var(--text-2); max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
+.page td.flagtext { color: var(--warning); white-space: normal; min-width: 220px; }
+.page tr.flagged td { background: rgba(251, 179, 21, 0.07); }
+.form { display: grid; grid-template-columns: max-content 1fr; gap: 8px 12px; align-items: center; }
+.form .help { grid-column: 2; color: var(--text-2); font-size: 12px; margin-top: -5px; }
+.form button, .page button {
+  background: var(--page); color: var(--text); border: 1px solid var(--axis);
+  border-radius: 4px; padding: 4px 14px; font: inherit; cursor: pointer;
+}
+.page button:hover { border-color: var(--text-2); }
+#saveNote { color: var(--text-2); }
+#saveNote.bad { color: var(--critical); }
+dl.info { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; }
+dl.info dt { color: var(--text-2); }
+dl.info dd { margin: 0; overflow-wrap: anywhere; }
+#charts { display: grid; grid-template-rows: 1fr 130px; gap: 10px; min-height: 0; }
+.chart { position: relative; display: flex; flex-direction: column; padding: 8px 10px 4px; }
+.chart h2 { margin: 0 0 2px; font-size: 13px; font-weight: 600; display: flex; justify-content: space-between; gap: 12px; }
+.chart h2 span { color: var(--text-2); font-weight: 400; font-variant-numeric: tabular-nums; }
+.chart .plot { position: relative; flex: 1; min-height: 0; }
+.chart canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+#tip {
+  position: fixed; pointer-events: none; display: none; z-index: 10;
+  background: var(--tip); border: 1px solid var(--axis); border-radius: 5px;
+  padding: 6px 9px; font-size: 12px; box-shadow: 0 4px 14px rgba(0, 0, 0, .35); max-width: 300px;
+}
+#tip .t { color: var(--text-2); margin: 3px 0; }
+#tip .t:first-child { margin-top: 0; }
+#tip .r { display: flex; align-items: center; gap: 6px; }
+#tip .r b { margin-left: auto; padding-left: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+@media (max-width: 1100px) { main { grid-template-columns: 1fr; overflow: auto; } body { overflow: auto; } #charts { min-height: 520px; } }
