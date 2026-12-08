@@ -1,5 +1,5 @@
 @echo off
-rem Demo mode for the traffic monitor: a simulated router with invented devices,
+rem Demo mode for Squire's Live Traffic Monitor: a simulated router with invented devices,
 rem busy traffic and several weeks of history. It uses its own database
 rem (demo.db) and port (8766), so the real monitor and its data are untouched
 rem and both can run at the same time.
@@ -18,7 +18,7 @@ if /i "%~1"=="stop" (
     goto :eof
 )
 
-start "Traffic Monitor demo server" /min py -3 "%HERE%server.py" --demo
+start "Squire's Live Traffic Monitor - demo server" /min py -3 "%HERE%server.py" --demo
 rem Give the server a moment to seed its history (first run only) and start listening.
 timeout /t 4 /nobreak >nul
 

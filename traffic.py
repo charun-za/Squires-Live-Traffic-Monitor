@@ -201,7 +201,7 @@ def render(cfg, interval, totals, nconn, took_ms, elapsed, top):
     rows = sorted(interval.items(), key=lambda kv: kv[1][0], reverse=True)
     total = sum(v[0] for v in interval.values())
     out = ["\x1b[H\x1b[2J"]
-    out.append(f"MikroTik live traffic  {cfg['ROUTER_HOST']}   "
+    out.append(f"Squire's Live Traffic Monitor  {cfg['ROUTER_HOST']}   "
                f"{time.strftime('%H:%M:%S')}   connections: {nconn}   "
                f"poll: {took_ms:.0f} ms   total: {fmt_rate(total * 8 / elapsed).strip()}")
     out.append("")

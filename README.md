@@ -1,4 +1,4 @@
-# MikroTik Traffic Monitor
+# Squire's Live Traffic Monitor
 
 Live, per-device internet usage for a MikroTik router, with history: who is
 using the connection right now, how much each device has used this month, and
@@ -184,3 +184,8 @@ The database is `traffic.db` beside the code. To keep it elsewhere, set
 | `index.html`, `history.html`, `settings.html` | The three dashboard pages |
 | `common.js`, `common.css` | Shared helpers, colours and styles |
 | `desktop/` | The Windows viewer (C#, WinForms, .NET 8) |
+
+## Licence
+
+MIT: use it, change it and share it freely, as long as the copyright notice
+stays with it. See [LICENSE](LICENSE).

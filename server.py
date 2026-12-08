@@ -828,7 +828,7 @@ def main():
     monitor = Monitor(cfg, store)
     Handler.monitor = monitor
     threading.Thread(target=monitor.run, daemon=True).start()
-    print(f"traffic monitor for {cfg['ROUTER_HOST']} on http://{host}:{port}  "
+    print(f"Squire's Live Traffic Monitor: watching {cfg['ROUTER_HOST']}, dashboard on http://{host}:{port}  "
           "(Ctrl+C here, or py -3 server.py --stop from anywhere)")
     try:
         httpd.serve_forever()

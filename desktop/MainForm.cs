@@ -15,6 +15,7 @@ enum Health { Connecting, Good, Paused, Bad }
 /// </summary>
 sealed class MainForm : Form
 {
+    const string AppName = "Squire's Live Traffic Monitor";
     const int SnapshotAfterTicks = 3;
     const int SideBySideFromWidth = 720;        // narrower than this, the graph goes under the table
     static readonly int[] GraphMinutes = { 1, 2, 3, 4, 5, 10, 20, 30 };   // the server keeps 30 minutes per second
@@ -67,7 +68,7 @@ sealed class MainForm : Form
         this.snapshotPath = snapshotPath;
         feed = new FeedClient(settings.Server);
 
-        Text = demo ? "Traffic Monitor (demo data)" : "Traffic Monitor";
+        Text = demo ? AppName + " (demo data)" : AppName;
         Font = new Font("Segoe UI", 9f);
         BackColor = Theme.Page;
         ForeColor = Theme.Text;
