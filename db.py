@@ -1,6 +1,6 @@
 """SQLite storage for the traffic monitor: settings, device names, totals, usage history.
 
-Everything lives in one file: traffic.db next to this script, unless the
+Everything lives in one file: traffic.db next to the program, unless the
 TRAFFIC_DB environment variable or a DB_PATH line in .env names another place.
 Command line:
 
@@ -16,7 +16,8 @@ import sys
 import threading
 import time
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+from paths import APP_DIR
+
 MINUTE, HOUR = 60, 3600
 
 
@@ -25,11 +26,11 @@ def db_path():
     the settings are inside it, so it comes from outside: the TRAFFIC_DB
     environment variable, else DB_PATH in .env, else traffic.db beside the code."""
     path = os.environ.get("TRAFFIC_DB")
-    env_file = os.path.join(HERE, ".env")
+    env_file = os.path.join(APP_DIR, ".env")
     if not path and os.path.exists(env_file):
         from traffic import load_env        # traffic.py owns the .env format
         path = load_env(env_file).get("DB_PATH")
-    return os.path.abspath(path) if path else os.path.join(HERE, "traffic.db")
+    return os.path.abspath(path) if path else os.path.join(APP_DIR, "traffic.db")
 
 # Where a device name can come from, strongest first:
 #   manual         set by hand for this monitor

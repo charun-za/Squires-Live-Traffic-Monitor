@@ -7,7 +7,11 @@ demo.db*
 
 # Run-time and build leftovers
 server-*.pid
+server.log
 __pycache__/
+build/
+dist/
+*.spec
 desktop/bin/
 desktop/obj/
 

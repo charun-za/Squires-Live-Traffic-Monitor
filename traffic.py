@@ -10,9 +10,9 @@ import os
 import sys
 import time
 
+from paths import APP_DIR
 from rosapi import RosApi, RosError
 
-HERE = os.path.dirname(os.path.abspath(__file__))
 RECONNECT_DELAY_S = 3
 
 FIELDS = [
@@ -234,7 +234,7 @@ def live(cfg):
 
 
 def main():
-    cfg = load_env(os.path.join(HERE, ".env"))
+    cfg = load_env(os.path.join(APP_DIR, ".env"))
     try:
         if "--probe" in sys.argv:
             probe(cfg)

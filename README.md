@@ -139,6 +139,38 @@ duplicates and monitoring gaps. It uses its own database (`demo.db`) and port,
 so it can run beside the real thing. On Windows, `demo.bat` starts the demo
 server, the demo viewer and the page together.
 
+## Running it as a program (Windows)
+
+To run the monitor on a PC without installing Python, package it as one file:
+
+```
+build_exe.bat
+```
+
+This needs [PyInstaller](https://pyinstaller.org) on the PC doing the build
+(`pip install pyinstaller`) and produces `dist\SquiresTrafficMonitor.exe`.
+Copy that file to a folder of its own on the other PC, together with either:
+
+- `traffic.db` from the old install, which carries the history, device names
+  and every setting with it (stop the old copy first, so the file is complete), or
+- a `.env` file, for a fresh start.
+
+The program keeps its files in the folder it sits in, so choose one it can
+write to (not `Program Files`). It has no console window. Instead it puts an
+icon in the notification area: hover for the current speed, double-click for
+the dashboard, right-click for History, Settings, pausing and Exit. What it
+would have printed goes to `server.log` beside it.
+
+It takes the same options as `server.py` (`--demo`, `--port N`, `--stop`),
+plus `--no-tray` to run without the icon. `python server.py --tray` shows the
+same icon when running from source.
+
+To start it with Windows, put a shortcut to it in the Startup folder (press
+Win+R, type `shell:startup`). Remember to allow the new PC's address on the
+router's API service, and that an unsigned program packed this way is
+sometimes flagged by antivirus software; building it yourself from this
+source is the answer to that.
+
 ## Building the desktop viewer
 
 ```
@@ -167,7 +199,7 @@ page. `.env` only supplies the starting values.
 | `MINUTE_RETENTION_DAYS` | Days of per-minute detail to keep | 30 |
 | `LISTEN_HOST`, `LISTEN_PORT` | Where the dashboard listens | 127.0.0.1:8765 |
 
-The database is `traffic.db` beside the code. To keep it elsewhere, set
+The database is `traffic.db` beside the program. To keep it elsewhere, set
 `DB_PATH` in `.env` or the `TRAFFIC_DB` environment variable.
 
 ## Limitations
@@ -196,6 +228,9 @@ The database is `traffic.db` beside the code. To keep it elsewhere, set
 | `rosapi.py` | Minimal RouterOS API client |
 | `db.py` | SQLite storage: usage, names, settings, hardware addresses |
 | `demo.py` | Simulated router and seeded history for demo mode |
+| `tray.py` | The Windows notification-area icon |
+| `paths.py` | Where files live, from source or packaged |
+| `build_exe.bat`, `tools/make_icon.py` | Package the monitor as one `.exe`; draw its icon |
 | `index.html`, `history.html`, `settings.html` | The three dashboard pages |
 | `common.js`, `common.css` | Shared helpers, colours and styles |
 | `desktop/` | The Windows viewer (C#, WinForms, .NET 8) |

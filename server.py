@@ -7,6 +7,13 @@ Usage:
     py -3 server.py --demo          demo mode: a simulated router and invented
                                     history, in its own database (demo.db) on
                                     port 8766. Stop it with --demo --stop.
+    py -3 server.py --tray          also put an icon in the Windows notification
+                                    area, with a menu to open the pages or exit
+    py -3 server.py --no-tray       never show the icon
+
+Packaged as SquiresTrafficMonitor.exe (see build_exe.bat) it takes the same
+options, has no console window, shows the tray icon unless told --no-tray, and
+writes what it would have printed to server.log beside the .exe.
 
 Polls the router's connection table once per POLL_INTERVAL (see traffic.py),
 folds the src/dst deltas into per-device receive/send figures and streams them
@@ -24,12 +31,17 @@ import sys
 import threading
 import time
 import urllib.request
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
+import tray
 from db import HOUR, MINUTE, Store
+from paths import APP_DIR, FROZEN, RESOURCE_DIR
 from rosapi import RosError
-from traffic import HERE, Tracker, load_env, poll_forever
+from traffic import Tracker, fmt_bytes, load_env, poll_forever
+
+APP_NAME = "Squire's Live Traffic Monitor"
 
 LEASE_CMD = ["/ip/dhcp-server/lease/print", "=.proplist=address,host-name,comment"]
 ARP_CMD = ["/ip/arp/print", "=.proplist=address,mac-address"]
@@ -39,6 +51,7 @@ DUPLICATE_WINDOW_S = 24 * 3600        # how far back two sightings count as "at 
 CPU_CORES_CMD = ["/system/resource/cpu/print", "=.proplist=load"]
 CPU_TOTAL_CMD = ["/system/resource/print", "=.proplist=cpu-load"]
 DEFAULT_LOCAL_NETS = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+DEFAULT_LISTEN_HOST = "127.0.0.1"     # this PC only
 HISTORY_TICKS = 3600          # seconds of per-second history kept in memory
 INIT_TICKS = 1800             # how much of it a browser gets on connecting
 CPU_MINUTES = 12 * 60         # minutes of per-minute CPU averages kept in memory
@@ -55,6 +68,10 @@ STOP_WAIT_S = 8               # how long --stop waits for a clean shutdown
 DEMO_DB = "demo.db"           # demo mode keeps its invented data apart from the real traffic.db
 DEMO_PORT = 8766              # and listens on its own port, so both can run at once
 MAX_BODY = 4096
+ICON_FILE = "app.ico"         # made by tools/make_icon.py
+LOG_FILE = "server.log"       # where output goes when there is no console (the packaged .exe)
+LOG_MAX_BYTES = 1024 * 1024   # the log is started afresh once it is bigger than this
+CREATE_NO_WINDOW = 0x08000000 # Windows: do not flash a console window for a helper command
 RX, TX = 0, 1
 
 # Settings keys that are not router/server configuration.
@@ -92,6 +109,20 @@ def _networks(value):
     return ",".join(nets)
 
 
+def _listen_host(value):
+    """The address the dashboard listens on: it must be one this PC has. A
+    wrong value here would stop the server starting at all, so it is tried."""
+    value = str(value).strip()
+    try:
+        ipaddress.ip_address(value)
+        with socket.socket(socket.AF_INET6 if ":" in value else socket.AF_INET) as probe:
+            probe.bind((value, 0))
+    except (ValueError, OSError):
+        raise ValueError("must be 127.0.0.1 (this PC only), 0.0.0.0 (the whole network) "
+                         "or one of this PC's own addresses") from None
+    return value
+
+
 def _yes_no(value):
     return "yes" if truthy(value) else "no"
 
@@ -107,7 +138,7 @@ SETTINGS = {
     "LOCAL_NETS": (DEFAULT_LOCAL_NETS, _networks),
     "INCLUDE_LOCAL_TRAFFIC": ("no", _yes_no),
     "MINUTE_RETENTION_DAYS": ("30", _number(int, 1, 3650)),
-    "LISTEN_HOST": ("127.0.0.1", _text),
+    "LISTEN_HOST": (DEFAULT_LISTEN_HOST, _listen_host),
     "LISTEN_PORT": ("8765", _number(int, 1, 65535)),
 }
 RESTART_KEYS = ("LISTEN_HOST", "LISTEN_PORT")
@@ -403,6 +434,19 @@ class Monitor:
             "demo": self.demo,
         }, separators=(",", ":"))
 
+    def tray_text(self):
+        """One line on what the monitor is doing now, for the tray icon's tooltip."""
+        with self.cond:
+            tick = self.ticks[-1] if self.ticks else None
+            error = json.loads(self.latest).get("error")
+        if self.paused:
+            return "polling paused"
+        if error or tick is None:
+            return error or "starting"
+        down = sum(rate[RX] for rate in tick["rates"].values())
+        up = sum(rate[TX] for rate in tick["rates"].values())
+        return f"Down {fmt_bytes(down).strip()}/s   Up {fmt_bytes(up).strip()}/s"
+
     @property
     def demo(self):
         """True when the data is simulated (server.py --demo); the pages say so."""
@@ -448,7 +492,7 @@ class Monitor:
             "restart_keys": RESTART_KEYS,
             "info": {"database": self.store.stats(), "router": self.router_info,
                      "started": self.started, "pid": os.getpid(),
-                     "python": sys.version.split()[0], "folder": HERE,
+                     "python": sys.version.split()[0], "folder": APP_DIR,
                      "polling": not self.paused},
         }
 
@@ -612,7 +656,7 @@ class Handler(BaseHTTPRequestHandler):
         mon = self.monitor
         if url.path in PAGES:
             name, ctype = PAGES[url.path]
-            with open(os.path.join(HERE, name), "rb") as fh:
+            with open(os.path.join(RESOURCE_DIR, name), "rb") as fh:
                 self._send(200, fh.read(), ctype)
         elif url.path == "/events":
             self._stream()
@@ -712,10 +756,10 @@ class Handler(BaseHTTPRequestHandler):
 
 def load_config(store):
     """Settings live in the database. .env only supplies values not stored yet."""
-    env_path = os.path.join(HERE, ".env")
+    env_path = os.path.join(APP_DIR, ".env")
     if os.path.exists(env_path):
         store.seed_settings(load_env(env_path))
-    names_path = os.path.join(HERE, REFERENCE_NAMES_FILE)
+    names_path = os.path.join(APP_DIR, REFERENCE_NAMES_FILE)
     if not store.get(IMPORTED_KEY) and os.path.exists(names_path):
         count, notes = store.import_names(names_path)
         store.set(IMPORTED_KEY, time.strftime("%Y-%m-%d %H:%M:%S"))
@@ -724,7 +768,8 @@ def load_config(store):
             print("  " + note)
     cfg = store.settings()
     if "ROUTER_HOST" not in cfg:
-        raise SystemExit("No router configured. Create .env or run: py -3 db.py set ROUTER_HOST <ip>")
+        raise SystemExit(f"No router configured. Put a .env file (see .env.example) in {APP_DIR}"
+                         + ("" if FROZEN else ", or run: py -3 db.py set ROUTER_HOST <ip>"))
     return cfg
 
 
@@ -734,9 +779,14 @@ class ExclusiveServer(ThreadingHTTPServer):
     allow_reuse_address = False
     daemon_threads = True
 
+    def handle_error(self, request, client_address):
+        """A browser dropping its connection is routine, not worth a traceback."""
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
+
 
 def pid_file(port):
-    return os.path.join(HERE, f"server-{port}.pid")
+    return os.path.join(APP_DIR, f"server-{port}.pid")
 
 
 def port_open(port):
@@ -769,12 +819,14 @@ def stop_running(port):
               else f"no server is running on port {port}")
         return
     if os.name == "nt":
-        # Only ever force-kill a Python process: a stale pid file could
-        # otherwise point at something unrelated that reused the number.
-        listing = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
-                                 capture_output=True, text=True).stdout.lower()
-        if "python" in listing:
-            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+        # Only ever force-kill the monitor (Python, or the packaged .exe): a
+        # stale pid file could otherwise point at something unrelated that
+        # reused the number.
+        listing = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True,
+                                 text=True, creationflags=CREATE_NO_WINDOW).stdout.lower()
+        if "python" in listing or os.path.basename(sys.executable).lower() in listing:
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True,
+                           creationflags=CREATE_NO_WINDOW)
             print(f"server process {pid} ended by force")
         else:
             print(f"no server is running on port {port}")
@@ -805,11 +857,84 @@ def load_demo_config(store):
     return cfg
 
 
+def use_log_file():
+    """With no console (the packaged .exe) there is nowhere to print, and
+    Python has no output streams at all, so send both to a log file beside the
+    program. Returns True if that was needed."""
+    # No console leaves the streams as None; older PyInstaller versions put a
+    # do-nothing "NullWriter" there instead.
+    if not any(stream is None or type(stream).__name__ == "NullWriter" for stream in (sys.stdout, sys.stderr)):
+        return False
+    path = os.path.join(APP_DIR, LOG_FILE)
+    try:
+        fresh = os.path.getsize(path) > LOG_MAX_BYTES
+    except OSError:
+        fresh = True
+    try:
+        log = open(path, "w" if fresh else "a", encoding="utf-8", buffering=1)
+    except OSError:                         # folder not writable: carry on silently
+        log = open(os.devnull, "w", encoding="utf-8")
+    sys.stdout = sys.stderr = log
+    print(time.strftime("--- %Y-%m-%d %H:%M:%S"), " ".join(sys.argv[1:]))
+    return True
+
+
+def serve_with_tray(httpd, monitor, host, port):
+    """Serve the dashboard on a second thread while this one runs the tray
+    icon. Exit from the icon's menu stops the server; the server being stopped
+    some other way (--stop, a page) takes the icon down."""
+    base = f"http://{'127.0.0.1' if host in ('0.0.0.0', '') else host}:{port}"
+
+    def opener(page):
+        return lambda: webbrowser.open(base + page)
+
+    def toggle_polling():
+        monitor.paused = not monitor.paused
+
+    icon = tray.Tray(
+        tooltip=lambda: f"{APP_NAME}{' (demo)' if monitor.demo else ''}\n{monitor.tray_text()}",
+        icon_path=os.path.join(RESOURCE_DIR, ICON_FILE),
+        items=[("Open dashboard", opener("/")),
+               ("History", opener("/history")),
+               ("Settings", opener("/settings")),
+               None,
+               (lambda: "Resume polling the router" if monitor.paused else "Pause polling the router",
+                toggle_polling),
+               None,
+               ("Exit", lambda: icon.stop())],
+        on_double_click=opener("/"))
+
+    def serve():
+        try:
+            httpd.serve_forever()
+        finally:
+            icon.stop()
+
+    server = threading.Thread(target=serve, daemon=True)
+    server.start()
+    signal.signal(signal.SIGINT, lambda *_: icon.stop())    # Ctrl+C, when there is a console
+    try:
+        icon.run()
+    finally:
+        httpd.shutdown()
+        server.join()
+
+
 def main():
     demo = "--demo" in sys.argv
-    store = Store(os.path.join(HERE, DEMO_DB) if demo else None)
+    store = Store(os.path.join(APP_DIR, DEMO_DB) if demo else None)
     cfg = load_demo_config(store) if demo else load_config(store)
-    host = cfg.get("LISTEN_HOST", "127.0.0.1")
+    host = cfg.get("LISTEN_HOST", DEFAULT_LISTEN_HOST)
+    try:
+        _listen_host(host)
+    except ValueError:
+        # An address this PC does not have (typed wrongly, or the PC's address
+        # changed). The Settings page is where it is put right, so the server
+        # must still start: go back to the default rather than refuse to run.
+        print(f"LISTEN_HOST was {host!r}, which is not an address of this PC; "
+              f"set back to {DEFAULT_LISTEN_HOST}")
+        host = cfg["LISTEN_HOST"] = DEFAULT_LISTEN_HOST
+        store.set("LISTEN_HOST", host)
     port = int(cfg.get("LISTEN_PORT", 8765))
     if "--port" in sys.argv:                # one-off override, e.g. for a test copy
         port = int(sys.argv[sys.argv.index("--port") + 1])
@@ -817,21 +942,30 @@ def main():
         store.close()
         stop_running(port)
         return
+    program = os.path.basename(sys.executable) if FROZEN else "py -3 server.py"
+    stop_hint = f"{program} {'--demo ' if demo else ''}--stop"
     try:
         httpd = ExclusiveServer((host, port), Handler)
     except OSError as exc:
-        raise SystemExit(f"cannot listen on {host}:{port} ({exc}). Another copy of server.py is "
-                         f"probably running; stop it with: py -3 server.py {'--demo ' if demo else ''}--stop")
+        raise SystemExit(f"Cannot listen on {host}:{port} ({exc}). Another copy is probably running; "
+                         f"stop it with: {stop_hint}") from None
 
     with open(pid_file(port), "w", encoding="ascii") as fh:
         fh.write(str(os.getpid()))
     monitor = Monitor(cfg, store)
     Handler.monitor = monitor
     threading.Thread(target=monitor.run, daemon=True).start()
-    print(f"Squire's Live Traffic Monitor: watching {cfg['ROUTER_HOST']}, dashboard on http://{host}:{port}  "
-          "(Ctrl+C here, or py -3 server.py --stop from anywhere)")
+    # The icon is the only sign of life a program without a console has, so it
+    # is on by default there (the packaged .exe); with a console it is opt-in.
+    with_tray = (tray.AVAILABLE and "--no-tray" not in sys.argv
+                 and ("--tray" in sys.argv or FROZEN or HEADLESS))
+    print(f"{APP_NAME}: watching {cfg['ROUTER_HOST']}, dashboard on http://{host}:{port}  "
+          f"({'Exit on the tray icon' if with_tray else 'Ctrl+C here'}, or {stop_hint} from anywhere)")
     try:
-        httpd.serve_forever()
+        if with_tray:
+            serve_with_tray(httpd, monitor, host, port)
+        else:
+            httpd.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
@@ -843,5 +977,21 @@ def main():
         store.close()
 
 
+HEADLESS = use_log_file() if __name__ == "__main__" else False
+
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit as exc:
+        if HEADLESS and isinstance(exc.code, str):
+            print(exc.code)                 # into the log, and where it will be seen
+            tray.message_box(APP_NAME, exc.code)
+            sys.exit(1)
+        raise
+    except Exception:
+        if HEADLESS:                        # nobody is watching the log: say that it died, and where to look
+            import traceback
+            traceback.print_exc()
+            tray.message_box(APP_NAME, f"The monitor stopped on an error. Details are in {LOG_FILE} in {APP_DIR}")
+            sys.exit(1)
+        raise
