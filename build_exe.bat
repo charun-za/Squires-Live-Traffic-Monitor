@@ -5,7 +5,6 @@ rem     py -3 -m pip install pyinstaller
 setlocal
 cd /d "%~dp0"
 
-py -3 tools\make_icon.py || exit /b 1
 py -3 -m PyInstaller --noconfirm --clean --onefile --noconsole ^
     --name SquiresTrafficMonitor --icon app.ico ^
     --add-data "index.html;." --add-data "history.html;." --add-data "settings.html;." ^

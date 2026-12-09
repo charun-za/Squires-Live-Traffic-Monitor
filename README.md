@@ -230,7 +230,8 @@ The database is `traffic.db` beside the program. To keep it elsewhere, set
 | `demo.py` | Simulated router and seeded history for demo mode |
 | `tray.py` | The Windows notification-area icon |
 | `paths.py` | Where files live, from source or packaged |
-| `build_exe.bat`, `tools/make_icon.py` | Package the monitor as one `.exe`; draw its icon |
+| `build_exe.bat` | Packages the monitor as one `.exe` |
+| `app.ico` | The icon for the tray, the `.exe` and the viewer |
 | `index.html`, `history.html`, `settings.html` | The three dashboard pages |
 | `common.js`, `common.css` | Shared helpers, colours and styles |
 | `desktop/` | The Windows viewer (C#, WinForms, .NET 8) |

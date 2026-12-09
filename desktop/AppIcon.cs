@@ -1,7 +1,7 @@
 namespace TrafficViewer;
 
 /// <summary>The program's icon: the same app.ico the monitor uses for its tray
-/// icon (drawn by tools/make_icon.py), built into the viewer.</summary>
+/// icon, built into the viewer.</summary>
 static class AppIcon
 {
     public static readonly Icon Value = Load();
