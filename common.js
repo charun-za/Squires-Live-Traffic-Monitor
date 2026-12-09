@@ -35,8 +35,11 @@ const THEME_HINT_KEY = "trafficMonitor.theme";   // remembered locally so a relo
 
 function buildSlots(light) {
   // Each set uses the steps of the eight hues chosen for its own surface.
-  const hues = light ? ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
-                     : ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"];
+  // The order follows Attix5's list: the biggest user is green, the next
+  // blue, then orange, yellow and so on.
+  //                    green      blue       orange     yellow     violet     magenta    aqua       red
+  const hues = light ? ["#008a17", "#257de0", "#f47230", "#f2a600", "#6a4ce2", "#ee7fac", "#00b894", "#ec4647"]
+                     : ["#0aac23", "#338ced", "#e76624", "#d28e05", "#9887ef", "#e24d8b", "#00a888", "#eb6263"];
   // Pale tints vanish on white, so the light set leans darker instead.
   const tiers = light ? [["#000000", 0.35, 8], ["#ffffff", 0.40, 8], ["#000000", 0.60, 6]]
                       : [["#ffffff", 0.40, 8], ["#000000", 0.38, 8], ["#ffffff", 0.72, 6]];

@@ -12,13 +12,19 @@ namespace TrafficViewer;
 /// </summary>
 sealed record Tick(double Time, Dictionary<string, (long Rx, long Tx)> Rates, bool Gap, bool Coarse);
 
-/// <summary>One line of the device table.</summary>
+/// <summary>
+/// One line of the device table. <paramref name="Busy"/> marks a device moving
+/// data faster than the "bold above" speed, which the table draws in bold.
+/// </summary>
 sealed record DeviceRow(string Ip, string Name, double RxSpeed, double TxSpeed, long RxTotal, long TxTotal,
-                        int Slot, bool Ignored, bool Flagged)
+                        int Slot, bool Ignored, bool Flagged, bool Busy)
 {
     public const int NoSlot = -1;
     public long Total => RxTotal + TxTotal;
 }
+
+/// <summary>How the device table is ordered.</summary>
+enum SortBy { Total, Speed, Download, Upload }
 
 /// <summary>One band of the stacked graph: a device, or "Other" when <see cref="Ip"/> is null.</summary>
 sealed record Series(string? Ip, int Slot, double[] Values);
@@ -35,7 +41,6 @@ sealed record GraphData(IReadOnlyList<Tick> Points, List<Series> Down, List<Seri
 /// </summary>
 sealed class Preferences
 {
-    public bool SortBySpeed { get; private set; }
     public bool Bits { get; private set; }
     public int AverageSeconds { get; private set; } = 5;
     public bool ShowKnown { get; private set; }
@@ -51,7 +56,6 @@ sealed class Preferences
         var p = new Preferences();
         if (prefs.ValueKind != JsonValueKind.Object)
             return p;
-        p.SortBySpeed = Text(prefs, "sort") == "speed";
         p.Bits = Text(prefs, "units") == "bits";
         if (int.TryParse(Text(prefs, "avg"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var avg) && avg >= 1)
             p.AverageSeconds = avg;
@@ -85,12 +89,17 @@ sealed class Preferences
 sealed class TrafficState
 {
     const int MaxTicks = 1800;      // per-second history kept, as in the dashboard
+    // The "active only" view: a device counts as active while it has moved at
+    // least this many bytes in some second within the last few seconds.
+    const long ActiveFloor = 1024;
+    const double ActiveLingerSeconds = 5;
     public const int Slots = 30;    // devices that get their own colour
 
     readonly List<Tick> ticks = new();
     Dictionary<string, (long Rx, long Tx)> totals = new();
     Dictionary<string, string> names = new();
     Dictionary<string, string> flags = new();       // ip -> its duplicate reasons, joined
+    readonly Dictionary<string, double> lastActive = new();     // ip -> time of its last reading above ActiveFloor
 
     public IReadOnlyList<Tick> Ticks => ticks;
     public Preferences Prefs { get; private set; } = new();
@@ -122,6 +131,7 @@ sealed class TrafficState
             ApplyNames(msg);
             Prefs = Preferences.From(msg.TryGetProperty("prefs", out var prefs) ? prefs : default);
             ticks.Clear();
+            lastActive.Clear();
             if (msg.TryGetProperty("history", out var history))
                 foreach (var tick in history.EnumerateArray())
                     AddTick(tick);
@@ -156,10 +166,16 @@ sealed class TrafficState
     void AddTick(JsonElement tick)
     {
         bool Is(string name) => tick.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
-        ticks.Add(new Tick(tick.GetProperty("t").GetDouble(), ReadPairs(tick.GetProperty("rates")),
-                           Gap: Is("paused") || Is("gap"), Coarse: Is("coarse")));
+        var reading = new Tick(tick.GetProperty("t").GetDouble(), ReadPairs(tick.GetProperty("rates")),
+                               Gap: Is("paused") || Is("gap"), Coarse: Is("coarse"));
+        ticks.Add(reading);
         if (ticks.Count > MaxTicks)
             ticks.RemoveAt(0);
+        // Note when each device last moved a meaningful amount, for the "active only" view.
+        if (!reading.Gap && !reading.Coarse)
+            foreach (var (ip, rate) in reading.Rates)
+                if (rate.Rx + rate.Tx >= ActiveFloor)
+                    lastActive[ip] = reading.Time;
     }
 
     static Dictionary<string, (long, long)> ReadPairs(JsonElement obj)
@@ -193,11 +209,14 @@ sealed class TrafficState
         flags.TryGetValue(ip, out var key) && !(Prefs.Dismissed.TryGetValue(ip, out var cleared) && cleared == key);
 
     /// <summary>
-    /// The device table, in the dashboard's sort order. Colours follow the
-    /// ranking by data transferred this month among the devices not ignored:
-    /// the biggest user takes slot 0, and so on for the first 30.
+    /// The device table. Colours follow the ranking by data transferred this
+    /// month among the devices not ignored (the biggest user takes slot 0, and
+    /// so on for the first 30), whichever way the rows are sorted, so sorting
+    /// by speed does not reshuffle the colours.
     /// </summary>
-    public List<DeviceRow> Rows()
+    /// <param name="sort">Most data this month first, or fastest first by combined, download or upload speed.</param>
+    /// <param name="boldAbove">Bytes per second above which a device counts as busy; 0 for never.</param>
+    public List<DeviceRow> Rows(SortBy sort, double boldAbove)
     {
         var speeds = CurrentSpeeds();
         var ips = new HashSet<string>(totals.Keys);
@@ -213,9 +232,10 @@ sealed class TrafficState
 
         var slots = RankSlots();
         var order = ips.ToList();
-        if (Prefs.SortBySpeed)
+        if (sort != SortBy.Total)
         {
-            double SpeedOf(string ip) => speeds.TryGetValue(ip, out var s) ? s.Rx + s.Tx : 0;
+            double SpeedOf(string ip) => !speeds.TryGetValue(ip, out var s) ? 0
+                : sort == SortBy.Download ? s.Rx : sort == SortBy.Upload ? s.Tx : s.Rx + s.Tx;
             order.Sort((a, b) =>
             {
                 int bySpeed = SpeedOf(b).CompareTo(SpeedOf(a));
@@ -232,11 +252,20 @@ sealed class TrafficState
             speeds.TryGetValue(ip, out var speed);
             totals.TryGetValue(ip, out var total);
             return new DeviceRow(ip, names.GetValueOrDefault(ip, ""), speed.Rx, speed.Tx, total.Rx, total.Tx,
-                                 slots.GetValueOrDefault(ip, DeviceRow.NoSlot), Prefs.Ignored.Contains(ip), Flagged(ip));
+                                 slots.GetValueOrDefault(ip, DeviceRow.NoSlot), Prefs.Ignored.Contains(ip), Flagged(ip),
+                                 Busy: boldAbove > 0 && speed.Rx + speed.Tx >= boldAbove);
         }).ToList();
     }
 
     public string NameOf(string ip) => names.GetValueOrDefault(ip, "");
+
+    /// <summary>
+    /// True while a device is moving traffic, for the "active only" view. It
+    /// stays true for a few seconds after the device goes quiet, so rows do
+    /// not flick in and out between bursts.
+    /// </summary>
+    public bool IsActive(string ip) =>
+        ticks.Count > 0 && lastActive.TryGetValue(ip, out double seen) && ticks[^1].Time - seen <= ActiveLingerSeconds;
 
     /// <summary>
     /// ip -> colour slot. Colours follow the ranking by data transferred this

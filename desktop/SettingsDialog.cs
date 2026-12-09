@@ -12,6 +12,7 @@ sealed class SettingsDialog : Form
     readonly CheckBox showTable = new() { Text = "Show the device table", AutoSize = true };
     readonly CheckBox showGraph = new() { Text = "Show the graph", AutoSize = true };
     readonly CheckBox lightTheme = new() { Text = "Light colours (instead of dark)", AutoSize = true };
+    readonly NumericUpDown boldAbove = new() { Minimum = 0, Maximum = 1_000_000, Increment = 10, Width = 90 };
     readonly Label problem = new() { AutoSize = true, ForeColor = Theme.Critical };
 
     public SettingsDialog(ViewerSettings settings)
@@ -35,6 +36,9 @@ sealed class SettingsDialog : Form
         showTable.Checked = settings.ShowTable;
         showGraph.Checked = settings.ShowGraph;
         lightTheme.Checked = settings.LightTheme;
+        boldAbove.Value = Math.Clamp(settings.BoldAboveKb, 0, (int)boldAbove.Maximum);
+        boldAbove.BackColor = Theme.Page;
+        boldAbove.ForeColor = Theme.Text;
 
         var ok = new Button { Text = "OK", AutoSize = true, FlatStyle = FlatStyle.Flat, BackColor = Theme.Page };
         var cancel = new Button { Text = "Cancel", AutoSize = true, FlatStyle = FlatStyle.Flat, BackColor = Theme.Page, DialogResult = DialogResult.Cancel };
@@ -62,6 +66,12 @@ sealed class SettingsDialog : Form
         Add(showTable);
         Add(showGraph);
         Add(lightTheme, 16);
+        // One line: "Show a device in bold when it uses more than [100] KB/s".
+        var boldRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+        boldRow.Controls.Add(new Label { Text = "Show a device in bold above", AutoSize = true, Margin = new Padding(0, 5, 6, 0) });
+        boldRow.Controls.Add(boldAbove);
+        boldRow.Controls.Add(new Label { Text = "KB/s, download and upload together (0 = never)", AutoSize = true, ForeColor = Theme.Text2, Margin = new Padding(6, 5, 0, 0) });
+        Add(boldRow, 12);
         Add(problem, 10);
         Add(buttons, 10);
         Controls.Add(layout);
@@ -95,6 +105,7 @@ sealed class SettingsDialog : Form
         settings.ShowTable = showTable.Checked;
         settings.ShowGraph = showGraph.Checked;
         settings.LightTheme = lightTheme.Checked;
+        settings.BoldAboveKb = (int)boldAbove.Value;
         return serverChanged;
     }
 }

@@ -20,6 +20,11 @@ sealed class MainForm : Form
     const int SideBySideFromWidth = 720;        // narrower than this, the graph goes under the table
     static readonly int[] GraphMinutes = { 1, 2, 3, 4, 5, 10, 20, 30 };   // the server keeps 30 minutes per second
     static readonly int[] AverageChoices = { 0, 1, 2, 3, 5, 10, 15, 30 };   // seconds; 0 = as dashboard, 1 = off
+    static readonly (SortBy Mode, string Name)[] SortChoices =
+    {
+        (SortBy.Total, "data transferred"), (SortBy.Speed, "speed, up and down combined"),
+        (SortBy.Download, "download speed"), (SortBy.Upload, "upload speed"),
+    };
 
     readonly ViewerSettings settings;
     readonly string? snapshotPath;
@@ -43,6 +48,17 @@ sealed class MainForm : Form
     {
         DisplayStyle = ToolStripItemDisplayStyle.Text, ForeColor = Theme.Text,
         ToolTipText = "How many seconds each speed and graph point is averaged over. More is smoother; off shows every second as it is.",
+    };
+    readonly ToolStripDropDownButton sortButton = new("Sort")
+    {
+        DisplayStyle = ToolStripItemDisplayStyle.Text, ForeColor = Theme.Text,
+        ToolTipText = "The order of the device list. Colours always follow data transferred this month.",
+    };
+    readonly ToolStripButton activeButton = new("Active only")
+    {
+        DisplayStyle = ToolStripItemDisplayStyle.Text, ForeColor = Theme.Text, CheckOnClick = true,
+        ToolTipText = "List only the devices moving traffic right now. A device stays for a few seconds after it " +
+                      "goes quiet. Nothing is removed: click again to see every device.",
     };
     readonly ToolStripButton pauseButton = new("Pause graph")
     {
@@ -120,7 +136,7 @@ sealed class MainForm : Form
         toolbar.ForeColor = Theme.Text;
         foreach (ToolStripItem item in toolbar.Items)
             item.ForeColor = Theme.Text;
-        foreach (var list in new[] { graphButton, averageButton })
+        foreach (var list in new[] { graphButton, averageButton, sortButton })
             foreach (ToolStripItem item in list.DropDownItems)
                 item.ForeColor = Theme.Text;
         if (pauseButton.Checked)
@@ -192,6 +208,27 @@ sealed class MainForm : Form
             averageButton.DropDownItems.Add(item);
         }
         toolbar.Items.Add(averageButton);
+        sortButton.DropDown.Renderer = toolbar.Renderer;
+        foreach (var (mode, _) in SortChoices)
+        {
+            var item = new ToolStripMenuItem { ForeColor = Theme.Text, Tag = mode };
+            item.Click += (_, _) =>
+            {
+                settings.Sort = mode;
+                ShowSortChoice();
+                Render();
+            };
+            sortButton.DropDownItems.Add(item);
+        }
+        ShowSortChoice();
+        toolbar.Items.Add(sortButton);
+        activeButton.Checked = settings.ActiveOnly;
+        activeButton.CheckedChanged += (_, _) =>
+        {
+            settings.ActiveOnly = activeButton.Checked;
+            Render();
+        };
+        toolbar.Items.Add(activeButton);
         toolbar.Items.Add(new ToolStripSeparator());
 
         pauseButton.CheckedChanged += (_, _) =>
@@ -220,6 +257,17 @@ sealed class MainForm : Form
         AddRight("Web settings", "Open the dashboard's settings page in the browser", () => OpenInBrowser("/settings"));
         AddRight("History", "Open the history page in the browser", () => OpenInBrowser("/history"));
         AddRight("Dashboard", "Open the live dashboard in the browser", () => OpenInBrowser("/"));
+    }
+
+    /// <summary>Show the sort order on its toolbar button and mark it in the list.</summary>
+    void ShowSortChoice()
+    {
+        sortButton.Text = "Sort: " + SortChoices.First(choice => choice.Mode == settings.Sort).Name;
+        foreach (ToolStripMenuItem item in sortButton.DropDownItems)
+        {
+            var mode = (SortBy)item.Tag!;
+            item.Text = (mode == settings.Sort ? "✓  " : "     ") + SortChoices.First(choice => choice.Mode == mode).Name;
+        }
     }
 
     /// <summary>Show the graph length on its toolbar button and mark it in the list.</summary>
@@ -295,6 +343,7 @@ sealed class MainForm : Form
             ApplyTheme();
         }
         Arrange();
+        Render();                           // the "bold above" speed may have changed
         if (serverChanged)
         {
             stop.Cancel();
@@ -466,9 +515,12 @@ sealed class MainForm : Form
     void Render()
     {
         ShowAverageChoice();
-        var rows = state.Rows();
-        header.SetFigures(rows, state.PeriodLabel, state.Prefs.Bits);
-        table.SetRows(rows, state.Prefs);
+        var rows = state.Rows(settings.Sort, settings.BoldAboveKb * 1024.0);
+        header.SetFigures(rows, state.PeriodLabel, state.Prefs.Bits);     // always every device
+        // "Active only" narrows the list, not the figures: the header and graph still count every device.
+        table.HighlightBusy = settings.BoldAboveKb > 0;
+        table.EmptyText = settings.ActiveOnly ? "No device is moving traffic right now." : "Waiting for traffic data…";
+        table.SetRows(settings.ActiveOnly ? rows.Where(row => state.IsActive(row.Ip)).ToList() : rows, state.Prefs);
         // "Pause graph" only holds the picture still: readings keep arriving
         // and are kept, so nothing is missing when the graph resumes.
         if (!pauseButton.Checked)
@@ -486,12 +538,12 @@ sealed class MainForm : Form
         }
         var text = new StringBuilder();
         text.AppendLine(header.Summary);
-        foreach (var row in state.Rows())
+        foreach (var row in state.Rows(settings.Sort, settings.BoldAboveKb * 1024.0))
             text.AppendLine(string.Join("\t", row.Ip, row.Name,
                 Format.Rate(row.RxSpeed, state.Prefs.Bits), Format.Rate(row.TxSpeed, state.Prefs.Bits),
                 Format.Bytes(row.RxTotal), Format.Bytes(row.TxTotal), Format.Bytes(row.Total),
                 "slot " + row.Slot.ToString(CultureInfo.InvariantCulture),
-                row.Ignored ? "ignored" : "", row.Flagged ? "duplicate" : ""));
+                row.Ignored ? "ignored" : "", row.Flagged ? "duplicate" : "", row.Busy ? "bold" : ""));
         File.WriteAllText(Path.ChangeExtension(path, ".txt"), text.ToString());
         Close();
     }

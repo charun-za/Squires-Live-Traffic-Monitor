@@ -26,6 +26,12 @@ sealed class ViewerSettings
     public int AverageSeconds { get; set; }
     /// <summary>Table column widths the user has dragged, by column name, in logical pixels.</summary>
     public Dictionary<string, int> ColumnWidths { get; set; } = new();
+    /// <summary>Order of the device list.</summary>
+    public SortBy Sort { get; set; } = SortBy.Total;
+    /// <summary>List only the devices moving traffic right now.</summary>
+    public bool ActiveOnly { get; set; }
+    /// <summary>A device using more than this many KB/s is drawn in bold; 0 turns that off.</summary>
+    public int BoldAboveKb { get; set; } = 100;
     /// <summary>How much time the graph covers, in seconds.</summary>
     public int GraphSeconds { get; set; } = 300;
 

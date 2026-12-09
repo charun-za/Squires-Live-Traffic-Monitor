@@ -35,7 +35,10 @@
   <span class="sep"></span>
   <div class="controls">
     <label>Sort
-      <select id="sort"><option value="total">Data transferred</option><option value="speed">Current speed</option></select>
+      <select id="sort">
+        <option value="total">Data transferred</option><option value="speed">Speed, combined</option>
+        <option value="down">Download speed</option><option value="up">Upload speed</option>
+      </select>
     </label>
     <label>Speed in
       <select id="units"><option value="bytes">bytes/s</option><option value="bits">bits/s</option></select>
@@ -43,6 +46,14 @@
     <label>Theme
       <select id="theme"><option value="dark">Dark</option><option value="light">Light</option></select>
     </label>
+    <label title="A device using more than this, download and upload together, is shown in bold">Bold above
+      <select id="bold">
+        <option value="0">never</option><option value="51200">50 KB/s</option><option value="102400" selected>100 KB/s</option>
+        <option value="256000">250 KB/s</option><option value="512000">500 KB/s</option>
+        <option value="1048576">1 MB/s</option><option value="5242880">5 MB/s</option>
+      </select>
+    </label>
+    <label title="List only the devices moving traffic right now. A device stays for a few seconds after it goes quiet. Nothing is removed: untick to see every device."><input type="checkbox" id="active"> Active only</label>
     <label title="List every device the monitor has a name for, even with no traffic this month"><input type="checkbox" id="known"> All known devices</label>
     <label><input type="checkbox" id="blurNames"> Blur names</label>
     <label><input type="checkbox" id="blurIps"> Blur IPs</label>
@@ -110,7 +121,10 @@
 "use strict";
 const MAX_TICKS = 1800;         // per-second history kept in the page
 const PER_SECOND_MAX_S = 1800;  // longer graph windows use coarse points from the server
-const PREF_IDS = ["sort", "units", "window", "avg", "theme", "known", "blurNames", "blurIps"];   // saved on the server
+const PREF_IDS = ["sort", "units", "window", "avg", "theme", "bold", "active", "known", "blurNames", "blurIps"];   // saved on the server
+// The "Active only" view: a device counts as active while it has moved at
+// least this many bytes in some second within the last few seconds.
+const ACTIVE_FLOOR = 1024, ACTIVE_LINGER_S = 5;
 // Until the saved choices arrive, show the theme this browser used last (see applyTheme).
 $("theme").value = document.documentElement.dataset.theme;
 
@@ -119,7 +133,8 @@ const state = { ticks: [], totals: {}, names: {}, namesV: -1, period: null,
                 coarseBusy: false, slots: new Map(), onGraph: new Set(), hover: null, paused: false,
                 flags: {},            // ip -> reasons the device looks like a duplicate
                 ignored: new Set(),   // devices unticked in the table: left out of the graph and header figures
-                dismissed: {} };      // ip -> the duplicate warning that was cleared from this page
+                dismissed: {},        // ip -> the duplicate warning that was cleared from this page
+                lastActive: {} };     // ip -> time of its last reading above ACTIVE_FLOOR
 /** A duplicate warning as one string, to tell whether it is the one that was cleared. */
 const flagKey = ip => (state.flags[ip] || []).join(" | ");
 /** The duplicate reasons to show for a device here: none once cleared, until they change. */
@@ -147,6 +162,10 @@ const isGap = point => Boolean(point.paused || point.gap);
 function addTick(tick) {
   state.ticks.push(tick);
   if (state.ticks.length > MAX_TICKS) state.ticks.shift();
+  // Note when each device last moved a meaningful amount, for the "Active only" view.
+  if (!isGap(tick) && !tick.coarse)
+    for (const ip in tick.rates)
+      if (tick.rates[ip][RX] + tick.rates[ip][TX] >= ACTIVE_FLOOR) state.lastActive[ip] = tick.t;
 }
 
 /** Per-device speed: the mean of the last avgN() ticks (just the latest when off). */
@@ -249,15 +268,23 @@ function buildSeries(visible, dir) {
 
 // --- table and header -----------------------------------------------------
 function renderTable(speeds) {
-  const bySpeed = $("sort").value === "speed", blurNames = $("blurNames").checked;
+  const sort = $("sort").value, blurNames = $("blurNames").checked, boldAbove = Number($("bold").value);
   const ips = new Set(Object.keys(state.totals));
   if ($("known").checked) for (const ip in state.names) ips.add(ip);
+  if ($("active").checked) {
+    // A narrower view, not a change to the data: only devices moving traffic
+    // now, each staying a few seconds after it goes quiet so rows do not flicker.
+    const now = state.ticks.length ? state.ticks[state.ticks.length - 1].t : 0;
+    for (const ip of [...ips]) if (!(now - state.lastActive[ip] <= ACTIVE_LINGER_S)) ips.delete(ip);
+  }
   const rows = [...ips].map(ip => {
     const total = state.totals[ip] || [0, 0];
     return { ip, rx: (speeds[ip] || [0, 0])[RX], tx: (speeds[ip] || [0, 0])[TX], rxT: total[RX], txT: total[TX] };
   });
   const byTotal = (a, b) => byMonthTotal(a.ip, b.ip);
-  rows.sort(bySpeed ? (a, b) => (b.rx + b.tx) - (a.rx + a.tx) || byTotal(a, b) : byTotal);
+  // Fastest first by download, upload or the two combined; otherwise most data this month first.
+  const speedOf = { speed: r => r.rx + r.tx, down: r => r.rx, up: r => r.tx }[sort];
+  rows.sort(speedOf ? (a, b) => speedOf(b) - speedOf(a) || byTotal(a, b) : byTotal);
   $("rows").innerHTML = rows.map(r => {
     const slot = state.slots.get(r.ip), all = r.rxT + r.txT;
     const hidden = state.ignored.has(r.ip);
@@ -267,7 +294,8 @@ function renderTable(speeds) {
     const title = blurNames ? "" : ` title="${esc(nameOf(r.ip))}"`;
     const flags = liveFlags(r.ip);
     const warn = flags ? `<span class="warn" title="${esc("Possible duplicate. " + flags.join(". ") + ". Fix it in Settings.")}">⚠ duplicate</span>` : "";
-    const classes = [all ? "" : "idle", hidden ? "ignored" : ""].filter(Boolean).join(" ");
+    const busy = boldAbove > 0 && !hidden && r.rx + r.tx >= boldAbove;
+    const classes = [all ? "" : "idle", hidden ? "ignored" : "", busy ? "busy" : ""].filter(Boolean).join(" ");
     return `<tr data-ip="${esc(r.ip)}"${classes ? ` class="${classes}"` : ""}>` +
       `<td class="tick"><input type="checkbox"${hidden ? "" : " checked"} title="Untick to leave this device out of the graph and the header figures"></td>` +
       `<td>${sw}</td><td class="hostcell"${title}><span class="host">${esc(nameOf(r.ip))}</span>${warn}</td>` +
@@ -276,6 +304,7 @@ function renderTable(speeds) {
       `<td class="num">${all ? fmtBytes(r.rxT) : ""}</td><td class="num">${all ? fmtBytes(r.txT) : ""}</td>` +
       `<td class="num">${all ? fmtBytes(all) : ""}</td></tr>`;
   }).join("");
+  $("empty").textContent = $("active").checked ? "No device is moving traffic right now." : "Waiting for traffic data…";
   $("empty").style.display = rows.length ? "none" : "";
 }
 
@@ -552,7 +581,7 @@ function connect() {
       state.names = msg.names; state.flags = msg.flags || {}; state.namesV = msg.names_v;
       applyPrefs(msg.prefs || {});
       markDemo(msg.demo);
-      state.ticks = []; state.coarse = null; state.slots.clear();
+      state.ticks = []; state.coarse = null; state.slots.clear(); state.lastActive = {};
       (msg.history || []).forEach(addTick);
       setPaused(msg.paused); setStatus("", "connected");
     } else {

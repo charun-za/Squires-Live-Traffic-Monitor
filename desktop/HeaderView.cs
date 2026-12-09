@@ -54,10 +54,10 @@ sealed class HeaderView : Control
     }
 
     /// <summary>
-    /// Download and upload each have a colour (the first two device colours),
+    /// Download and upload each have a colour of their own (blue and orange),
     /// used for the arrow and the large figure. Combined stays in the text colour.
     /// </summary>
-    static Color ColourOf(Stat stat) => stat.Download ? Theme.Slots[0] : stat.Upload ? Theme.Slots[1] : Theme.Text;
+    static Color ColourOf(Stat stat) => stat.Download ? Theme.Down : stat.Upload ? Theme.Up : Theme.Text;
 
     /// <summary>
     /// The colour of a block's figures: the speed and the month total beneath

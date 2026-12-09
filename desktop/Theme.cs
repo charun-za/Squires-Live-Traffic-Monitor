@@ -20,6 +20,8 @@ static class Theme
     public static Color TipBack { get; private set; }       // the graph's hover box
     public static Color Hover { get; private set; }         // toolbar button under the pointer
     public static Color Pressed { get; private set; }       // toolbar button pressed or ticked
+    public static Color Down { get; private set; }          // the download figures in the header
+    public static Color Up { get; private set; }            // the upload figures in the header
 
     // Status colours are the same in both sets, and are never used for a device.
     public static readonly Color Good = ColorTranslator.FromHtml("#0aac23");
@@ -49,6 +51,8 @@ static class Theme
         Axis = Hex("#474747", "#c2c2c2");
         Other = Hex("#6e6e6e", "#a3a3a3");
         TipBack = Hex("#242424", "#ffffff");
+        Down = Hex("#338ced", "#257de0");
+        Up = Hex("#e76624", "#f47230");
         GapFill = light ? Color.FromArgb(18, 0, 0, 0) : Color.FromArgb(15, 255, 255, 255);
         // Buttons shade towards the text colour: lighter on dark, darker on light.
         Hover = Mix(Surface, Text, 0.10);
@@ -59,9 +63,12 @@ static class Theme
     static Color[] BuildSlots(bool light)
     {
         // Each set uses the steps of the eight hues chosen for its own surface.
+        // The order follows Attix5's list: the biggest user is green, the next
+        // blue, then orange, yellow and so on.
         var hues = (light
-                ? new[] { "#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647" }
-                : new[] { "#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263" })
+                //        green      blue       orange     yellow     violet     magenta    aqua       red
+                ? new[] { "#008a17", "#257de0", "#f47230", "#f2a600", "#6a4ce2", "#ee7fac", "#00b894", "#ec4647" }
+                : new[] { "#0aac23", "#338ced", "#e76624", "#d28e05", "#9887ef", "#e24d8b", "#00a888", "#eb6263" })
             .Select(ColorTranslator.FromHtml).ToArray();
         var slots = new List<Color>(hues);
         if (light)

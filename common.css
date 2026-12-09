@@ -136,6 +136,8 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 td.host, td.hostcell { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
 td.ip { color: var(--text-2); font-variant-numeric: tabular-nums; }
 tr.idle td { color: var(--text-2); }
+/* A device using a lot right now (above the "Bold above" speed): the whole line in bold, as Attix5 does. */
+tr.busy td { font-weight: 700; }
 .sw { display: inline-block; width: 12px; height: 12px; vertical-align: -1px; }
 .sw.other { background: var(--other); }
 /* An ignored device has no colour: an empty outline where it would be. */

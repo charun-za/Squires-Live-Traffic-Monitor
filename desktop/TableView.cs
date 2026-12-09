@@ -24,6 +24,7 @@ sealed class TableView : Control
     readonly ThinScroll down = new(vertical: true), across = new(vertical: false);
     List<DeviceRow> rows = new();
     Preferences prefs = new();
+    const double QuietDim = 0.55;           // how far a quiet row's text moves from the text colour towards grey
     const int MaxColumnWidth = 500;         // a column cannot be dragged wider than this (logical pixels)
     const int MinDraggedHostWidth = 60;     // nor the host column narrower than this
     const string RowsHint = "Click a device to leave it out of the graph and the figures above. Click it again to bring it back.";
@@ -36,6 +37,7 @@ sealed class TableView : Control
     readonly ToolTip hint = new() { InitialDelay = 250, ReshowDelay = 100, AutoPopDelay = 12000, ShowAlways = true };
     string shownHint = "";
     Font? struckFont;                       // the row font with a line through it, for ignored devices
+    Font? boldFont;                         // the row font in bold, for devices using a lot right now
     int rowHeight = 20;
     int viewWidth, viewHeight;              // the area rows are drawn in, inside the heading and scroll bars
     int hoverRow = -1, pressedRow = -1;     // row under the pointer, and row the button went down on
@@ -47,6 +49,13 @@ sealed class TableView : Control
     /// whether that device is ignored.
     /// </summary>
     public event Action<string>? DeviceClicked;
+    /// <summary>
+    /// True when busy devices are being picked out in bold. Quiet rows are then
+    /// drawn a little greyer, so the bold ones stand out more.
+    /// </summary>
+    public bool HighlightBusy { get; set; }
+    /// <summary>What to say when there are no rows to list.</summary>
+    public string EmptyText { get; set; } = "Waiting for traffic data…";
     /// <summary>The user finished resizing a column, or reset one; read <see cref="CustomWidths"/>.</summary>
     public event Action? ColumnWidthsChanged;
 
@@ -110,9 +119,12 @@ sealed class TableView : Control
     /// <summary>Column widths from the widest text each can hold in the current font.</summary>
     void Measure()
     {
-        int Wide(string sample) => TextRenderer.MeasureText(sample, Font).Width + Pad;
         struckFont?.Dispose();
         struckFont = new Font(Font, FontStyle.Strikeout);
+        boldFont?.Dispose();
+        boldFont = new Font(Font, FontStyle.Bold);
+        // Measured in bold, the wider of the two, so a busy row's figures still fit.
+        int Wide(string sample) => TextRenderer.MeasureText(sample, boldFont).Width + Pad;
         rowHeight = Font.Height + LogicalToDeviceUnits(8);
         widths[Column.Ip] = Wide("192.168.100.100");
         widths[Column.RxSpeed] = widths[Column.TxSpeed] = Wide("999.99 kbit/s");
@@ -342,7 +354,7 @@ sealed class TableView : Control
         g.SetClip(new Rectangle(0, rowHeight, viewWidth, viewHeight));
         if (rows.Count == 0)
         {
-            TextRenderer.DrawText(g, "Waiting for traffic data…", Font, new Point(Pad, rowHeight + Pad), Theme.Text2,
+            TextRenderer.DrawText(g, EmptyText, Font, new Point(Pad, rowHeight + Pad), Theme.Text2,
                                   TextFormatFlags.PreserveGraphicsClipping);
         }
         for (int i = down.Value / rowHeight; i < rows.Count; i++)
@@ -390,7 +402,15 @@ sealed class TableView : Control
 
         // Ignored devices are dimmed and their name struck through; devices
         // with no traffic this month are dimmed.
-        Color ink = row.Ignored ? Theme.Mix(Theme.Text2, Theme.Surface, 0.25) : row.Total > 0 ? Theme.Text : Theme.Text2;
+        // Bold alone is easy to miss, so when busy rows are being picked out the
+        // quiet ones step back to a soft grey and only the busy ones are full strength.
+        Color ink = row.Ignored ? Theme.Mix(Theme.Text2, Theme.Surface, 0.25)
+                  : row.Total <= 0 ? Theme.Text2
+                  : HighlightBusy && !row.Busy ? Theme.Mix(Theme.Text, Theme.Text2, QuietDim) : Theme.Text;
+        // An ignored device's name is struck through; a busy device's whole line is bold.
+        Font FontFor(Column column) =>
+            row.Ignored ? (column == Column.Host ? struckFont : null) ?? Font
+            : row.Busy ? boldFont ?? Font : Font;
         int x = origin + KeyWidth;
         foreach (var (column, columnWidth) in columns)
         {
@@ -400,8 +420,7 @@ sealed class TableView : Control
             if (blurred)
                 DrawHidden(g, text, box);
             else
-                TextRenderer.DrawText(g, text, column == Column.Host && row.Ignored && struckFont is not null ? struckFont : Font,
-                                      box, column == Column.Ip ? Theme.Text2 : ink, Cell | Align(column));
+                TextRenderer.DrawText(g, text, FontFor(column), box, column == Column.Ip ? Theme.Text2 : ink, Cell | Align(column));
 
             if (column == Column.Host && row.Flagged)
             {
@@ -409,7 +428,7 @@ sealed class TableView : Control
                 // Measured as plain single-line text: with the cell's ellipsis flags the
                 // measurement can come back short and put the mark on top of the name.
                 const TextFormatFlags Plain = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
-                int nameWidth = Math.Min(TextRenderer.MeasureText(g, text, row.Ignored && struckFont is not null ? struckFont : Font, Size.Empty, Plain).Width, box.Width);
+                int nameWidth = Math.Min(TextRenderer.MeasureText(g, text, FontFor(column), Size.Empty, Plain).Width, box.Width);
                 var mark = new Rectangle(x + nameWidth + LogicalToDeviceUnits(4), y, box.Width - nameWidth, rowHeight);
                 if (mark.Width > LogicalToDeviceUnits(12))
                     TextRenderer.DrawText(g, "⚠", Font, mark, Theme.Warning, Cell);
@@ -423,6 +442,7 @@ sealed class TableView : Control
         if (disposing)
         {
             struckFont?.Dispose();
+            boldFont?.Dispose();
             hint.Dispose();
         }
         base.Dispose(disposing);
