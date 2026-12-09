@@ -19,6 +19,7 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <ApplicationIcon>../app.ico</ApplicationIcon>
     <Configurations>Debug;Release;Demo</Configurations>
   </PropertyGroup>
 
@@ -28,4 +29,8 @@
     <Optimize>true</Optimize>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- Also built in as data, so the windows can show it in their title bars. -->
+    <EmbeddedResource Include="../app.ico" LogicalName="app.ico" />
+  </ItemGroup>
 </Project>

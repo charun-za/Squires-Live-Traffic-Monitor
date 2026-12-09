@@ -85,6 +85,7 @@ sealed class MainForm : Form
         feed = new FeedClient(settings.Server);
 
         Text = demo ? AppName + " (demo data)" : AppName;
+        Icon = AppIcon.Value;
         Font = new Font("Segoe UI", 9f);
         BackColor = Theme.Page;
         ForeColor = Theme.Text;

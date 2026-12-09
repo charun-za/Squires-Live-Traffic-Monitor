@@ -18,6 +18,7 @@ sealed class SettingsDialog : Form
     public SettingsDialog(ViewerSettings settings)
     {
         Text = "Viewer settings";
+        Icon = AppIcon.Value;
         Font = new Font("Segoe UI", 9f);
         BackColor = Theme.Surface;
         ForeColor = Theme.Text;
