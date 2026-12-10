@@ -85,7 +85,8 @@ percent of one core and 30 MB of memory.
 ## Requirements
 
 - A MikroTik router with the API service enabled.
-- Python 3 on any always-on machine that can reach the router. Standard library only.
+- Python 3.7 or newer on any always-on machine that can reach the router. Standard library only.
+  (On Windows the monitor can also be packaged as a single `.exe` that needs no Python.)
 - For the desktop viewer: Windows and the .NET 8 SDK to build it.
 
 ### What has been tested
@@ -95,7 +96,9 @@ This is one person's tool, run on one network. So you know what you are getting:
 - **Tested:** RouterOS 6.49 on a hAP ac², Python 3.11 on Windows 10, .NET 8.
 - **Not tested, but written to work:** RouterOS 7; RouterOS older than 6.43
   (which uses a different API login, handled in the code); other Python 3
-  versions; running the server on Linux or macOS.
+  versions; running the server on macOS.
+- **Lightly tested:** Linux. In demo mode the server starts and serves the
+  dashboard on Ubuntu, but it has not been run there against a real router.
 - **Accuracy:** run side by side with a monitor based on the router's own IP
   accounting, the per-device figures matched closely. That was an informal
   comparison by eye, not a measured one.
@@ -104,7 +107,9 @@ If you try it on something in the second list, a note on how it went is welcome.
 
 ## Quick start
 
-**1. On the router,** allow the API from your LAN and create a read-only user (adjust the subnet and password):
+### 1. Prepare the router
+
+Allow the API from your LAN and create a read-only user (adjust the subnet and password):
 
 ```
 /ip service set api address=192.168.88.0/24 disabled=no
@@ -112,18 +117,99 @@ If you try it on something in the second list, a note on how it went is welcome.
 /user add name=monitor group=apiread password=change-me address=192.168.88.0/24
 ```
 
-**2. Configure.** Copy `.env.example` to `.env` and fill in the router's address and the login.
+Then follow the steps for the machine the monitor will run on. It records
+only while it is running, so pick one that is always on.
 
-**3. Run.**
+### 2a. Windows
+
+With [Python 3](https://www.python.org/downloads/) installed, in PowerShell:
 
 ```
-python server.py
+git clone https://github.com/charun-za/Squires-Live-Traffic-Monitor.git
+cd Squires-Live-Traffic-Monitor
+copy .env.example .env
+notepad .env
 ```
 
-Open <http://127.0.0.1:8765>. To stop it from anywhere: `python server.py --stop`.
+Fill in the router's address and the login, save, then start it:
 
-It only records while it is running, so for real use start it at boot (a
-Windows scheduled task, a systemd unit, or similar).
+```
+py -3 server.py --tray
+```
+
+Open <http://127.0.0.1:8765>. `--tray` puts an icon in the notification area
+with a menu for the pages and Exit; leave it off to run in the console only.
+To stop it from anywhere: `py -3 server.py --stop`.
+
+To run it without Python, or to have it start with Windows, see
+[Running it as a program](#running-it-as-a-program-windows).
+
+### 2b. Linux
+
+Needs Python 3.7 or newer with SQLite 3.24 or newer, which means any
+distribution from about 2019 on (Ubuntu 20.04, Debian 10 and later).
+
+```
+git clone https://github.com/charun-za/Squires-Live-Traffic-Monitor.git
+cd Squires-Live-Traffic-Monitor
+cp .env.example .env
+nano .env
+```
+
+Fill in the router's address and the login, save, then start it:
+
+```
+python3 server.py
+```
+
+Open <http://127.0.0.1:8765>. Stop it with Ctrl+C, or from anywhere with
+`python3 server.py --stop`.
+
+To start it at boot, create `/etc/systemd/system/traffic-monitor.service`
+(adjust the user and the path):
+
+```
+[Unit]
+Description=Squire's Live Traffic Monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=youruser
+WorkingDirectory=/home/youruser/Squires-Live-Traffic-Monitor
+ExecStart=/usr/bin/python3 server.py
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+then:
+
+```
+sudo systemctl daemon-reload
+sudo systemctl enable --now traffic-monitor
+```
+
+There is no tray icon on Linux, and the desktop viewer is Windows-only; the
+dashboard in a browser does everything.
+
+### 3. Open it to the rest of your network (optional)
+
+By default the dashboard answers only on the machine it runs on. To reach it
+from other devices, set "Dashboard listens on" to `0.0.0.0` on the Settings
+page and restart the monitor, then allow the port through that machine's
+firewall for your LAN only:
+
+```
+# Windows (PowerShell, as administrator)
+New-NetFirewallRule -DisplayName "Traffic Monitor" -Direction Inbound -Protocol TCP -LocalPort 8765 -RemoteAddress 192.168.88.0/24 -Action Allow
+
+# Linux with ufw
+sudo ufw allow from 192.168.88.0/24 to any port 8765 proto tcp
+```
+
+There is no login, so anyone who can reach the dashboard can change its settings.
 
 ## Demo mode
 
