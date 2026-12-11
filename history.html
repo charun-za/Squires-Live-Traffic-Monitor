@@ -468,7 +468,7 @@ function drawPie({ g, pw, ph }) {
   const slices = pieSlices(), total = slices.reduce((a, s) => a + s.value, 0);
   const width = PAD.l + pw, height = PAD.t + ph + PAD.b - 6;     // no axes in this view, so it uses the whole canvas
   const key = $("pieKey");
-  if (!total) { key.innerHTML = ""; return; }
+  if (!total) { key.innerHTML = state.keyHtml = ""; return; }
   const keyWidth = Math.round(Math.min(460, width * 0.52));       // the key needs room for a name, a share and an amount
   key.style.width = keyWidth + "px";
   const html = pieKeyHtml(slices, total);

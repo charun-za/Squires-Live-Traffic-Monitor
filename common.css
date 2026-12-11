@@ -88,6 +88,10 @@ header {
 .toolbar .rangelabel { color: var(--text); font-weight: 600; white-space: nowrap; }
 .toolbar .title { color: var(--text); font-weight: 600; }
 
+/* The "hidden" attribute must win. Left to the browser it is only a weak
+   default, which any rule that sets "display" (such as .piekey below) undoes. */
+[hidden] { display: none !important; }
+
 /* History pie view: the key beside the ring, as page text so it stays sharp. */
 .piekey {
   position: absolute; top: 0; bottom: 0; right: 0; overflow-y: auto;
